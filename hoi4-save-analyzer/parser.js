@@ -212,11 +212,16 @@ function parseTechnology(body) {
 			// batches of real saves) — match either ([^"\n]+ can't cross into the quote or
 			// the next line either way, so the trailing "? is just an optional close-quote).
 			const date = firstMatch(/date="?([^"\n]+)"?/, entryBody);
+			// A design team assigned to this tech's category can grant it a speed bonus (the
+			// "boost" the player sees in the research slot UI) — present on both finished and
+			// in-progress entries whenever one applied.
+			const bonusMatch = firstMatch(/design_team_bonus=([\d.]+)/, entryBody);
+			const designTeamBonus = bonusMatch === undefined ? null : Number(bonusMatch);
 			if (level !== undefined) {
-				done.push({ id, level: Number(level), date: date || null });
+				done.push({ id, level: Number(level), date: date || null, designTeamBonus });
 			} else {
 				const points = firstMatch(/research_points=([\d.]+)/, entryBody);
-				if (points !== undefined) inProgress.push({ id, points: Number(points) });
+				if (points !== undefined) inProgress.push({ id, points: Number(points), designTeamBonus });
 			}
 		}
 	}

@@ -27,7 +27,13 @@ function buildCountryTimeline(saves, tag) {
 	const ppSeries = []; // { date, political_power }
 	const ppEvents = []; // { date, kind: 'idea_adopted' | 'idea_removed', label } — laws vs. other
 	// national spirits get split apart at render time using law-ideas.json, not here.
-	const researchSnapshots = []; // { date, inProgress: [{id, points}] }
+	const researchSnapshots = []; // { date, inProgress: [{id, points, designTeamBonus}] }
+	const researchStartDate = {}; // techId -> date it FIRST appeared in-progress — i.e. when it
+	// was actually slotted, not when it finished (researchDone's own date). A tech that goes
+	// from "not in progress" straight to "done" between two loaded saves (started and finished
+	// within one gap) never gets an entry here — its start genuinely wasn't observed, same
+	// "before tracking"-style gap as everywhere else in this app, not a bug.
+	let prevInProgressIds = null;
 	const productionSnapshots = []; // { date, lines: {military_lines:[...], ...} }
 	// { date, kind: 'new_equipment' | 'established_before_tracking' | 'factory_jump',
 	//   lineType, equipmentId, from?, to?, delta? } — deliberately kept in raw-id form here,
@@ -163,6 +169,17 @@ function buildCountryTimeline(saves, tag) {
 				if (t.date && t.date === save.startDate) continue;
 				if (!researchDone.has(t.id)) researchDone.set(t.id, t);
 			}
+
+			// First-appearance-in-progress = when it was actually slotted. prevInProgressIds is
+			// null on the first save with tech data, so those are deliberately left unrecorded
+			// (already in progress before tracking began — unknown start, not "never started").
+			const currentInProgressIds = new Set(c.technology.inProgress.map((x) => x.id));
+			if (prevInProgressIds) {
+				for (const id of currentInProgressIds) {
+					if (!prevInProgressIds.has(id) && !(id in researchStartDate)) researchStartDate[id] = date;
+				}
+			}
+			prevInProgressIds = currentInProgressIds;
 		}
 
 		if (c.production) {
@@ -397,6 +414,7 @@ function buildCountryTimeline(saves, tag) {
 		focusTreeEras,
 		researchTimeline,
 		researchSnapshots,
+		researchStartDate,
 		productionSnapshots,
 		productionEvents,
 		completedFocuses: accumulatedCompleted ? [...accumulatedCompleted] : [],

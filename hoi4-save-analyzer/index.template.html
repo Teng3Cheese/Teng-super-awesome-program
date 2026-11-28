@@ -1438,17 +1438,39 @@ function techLabelWithCategory(id) {
   return category ? `<span style="color:var(--muted); font-size:11px;">[${escapeXML(category)}]</span> ${escapeXML(id)}` : escapeXML(id);
 }
 
+// A design team assigned to a tech's category can grant it a speed bonus — this is the
+// in-game "boost" shown in a research slot's tooltip (design_team_bonus in the save, see
+// parseTechnology in parser.js). Shared by both the in-progress and completed tech rows below.
+function techBoostNote(designTeamBonus) {
+  if (!designTeamBonus) return "";
+  return ` <span style="color:var(--good); font-size:11px;">+${Math.round(designTeamBonus * 100)}% boost</span>`;
+}
+
 function renderResearchPanel(t) {
   let html = `<h2>Research</h2>`;
   const lastSnap = t.researchSnapshots[t.researchSnapshots.length - 1];
   if (lastSnap && lastSnap.inProgress.length) {
-    html += `<div class="sub">Currently researching (as of ${fmtDate(lastSnap.date)}): ${lastSnap.inProgress.map(x=>techLabelWithCategory(x.id)).join(", ")}</div>`;
+    // Per the user, a flat comma-joined sentence here wasn't useful — slotted date (when it was
+    // actually started, not just "currently in it") and whether a design team is boosting it
+    // matter as much as what the tech IS.
+    html += `<div class="sub">Currently researching (as of ${fmtDate(lastSnap.date)})</div>`;
+    html += `<div class="scroll" style="margin-bottom:10px;">`;
+    for (const x of lastSnap.inProgress) {
+      const startDate = t.researchStartDate[x.id];
+      const startLabel = startDate ? `slotted ${fmtDate(startDate)}` : `<span style="color:var(--muted)">slotted before tracking</span>`;
+      html += `<div class="focusItem"><div class="date">${x.points.toFixed(0)}pts</div><div class="name">${techLabelWithCategory(x.id)}${techBoostNote(x.designTeamBonus)}<div class="rowSubNote">${startLabel}</div></div></div>`;
+    }
+    html += `</div>`;
   }
   html += `<div class="scroll">`;
   if (!t.researchTimeline.length) html += `<div class="empty">No research data found.</div>`;
   for (const tech of t.researchTimeline) {
     const diff = techYearDiff(tech.id, tech.date);
-    html += `<div class="focusItem"><div class="date">${fmtDate(tech.date)}</div><div class="name">${techLabelWithCategory(tech.id)}${techYearDiffLabel(diff)}</div></div>`;
+    const startDate = t.researchStartDate[tech.id];
+    const startNote = startDate
+      ? `<div class="rowSubNote">slotted ${fmtDate(startDate)}</div>`
+      : `<div class="rowSubNote">slotted before tracking</div>`;
+    html += `<div class="focusItem"><div class="date">${fmtDate(tech.date)}</div><div class="name">${techLabelWithCategory(tech.id)}${techYearDiffLabel(diff)}${techBoostNote(tech.designTeamBonus)}${startNote}</div></div>`;
   }
   html += `</div>`;
   return html;
