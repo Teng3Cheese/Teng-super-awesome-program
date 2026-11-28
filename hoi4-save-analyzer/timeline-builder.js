@@ -33,7 +33,11 @@ function buildCountryTimeline(saves, tag) {
 	// from "not in progress" straight to "done" between two loaded saves (started and finished
 	// within one gap) never gets an entry here — its start genuinely wasn't observed, same
 	// "before tracking"-style gap as everywhere else in this app, not a bug.
-	let prevInProgressIds = null;
+	const researchPauseDate = {}; // techId -> date it was last seen pulled out of a slot with progress kept
+	const researchBonusUsed = {}; // techId -> { bonus, sources: [{name, category}] } last seen while in progress
+	const researchSeenInProgress = {}; // techId -> first date it was seen with progress at all (slotted or paused, incl. the first save)
+	let researchTrackingFrom = null; // date of the first save with tech data — anything finished before this is "before tracking"
+	let prevInProgressIds = null; // slotted ids only
 	const productionSnapshots = []; // { date, lines: {military_lines:[...], ...} }
 	// { date, kind: 'new_equipment' | 'established_before_tracking' | 'factory_jump',
 	//   lineType, equipmentId, from?, to?, delta? } — deliberately kept in raw-id form here,
@@ -157,7 +161,20 @@ function buildCountryTimeline(saves, tag) {
 		}
 
 		if (c.technology) {
-			researchSnapshots.push({ date, inProgress: c.technology.inProgress });
+			researchSnapshots.push({ date, inProgress: c.technology.inProgress, researchBonuses: c.technology.researchBonuses || [] });
+			// The save wipes a tech's one-time research bonus the moment it finishes, so remember
+			// the last one seen on it while in progress (resolved to its source focus via the
+			// country's bonus pool) — that's the only way finished techs can show theirs.
+			const bonusById = new Map((c.technology.researchBonuses || []).map((b) => [b.id, b]));
+			for (const x of c.technology.inProgress) {
+				if (x.researchBonus == null) continue;
+				const src = (x.researchBonusIds || []).map((i) => bonusById.get(i)).filter(Boolean);
+				// The pool entry can vanish before the tech does — keep the source from an earlier
+				// save rather than losing the name.
+				const prev = researchBonusUsed[x.id];
+				const sources = src.length ? src.map((b) => ({ name: b.name, category: b.category, bonus: b.bonus })) : (prev ? prev.sources : []);
+				researchBonusUsed[x.id] = { bonus: x.researchBonus, sources };
+			}
 			// Keep the union of all "done" entries seen (a later save is a superset, but
 			// merging across saves is cheap insurance and self-corrects if one snapshot
 			// happened to be captured mid-write). Every tech a country starts the campaign
@@ -173,13 +190,18 @@ function buildCountryTimeline(saves, tag) {
 			// First-appearance-in-progress = when it was actually slotted. prevInProgressIds is
 			// null on the first save with tech data, so those are deliberately left unrecorded
 			// (already in progress before tracking began — unknown start, not "never started").
-			const currentInProgressIds = new Set(c.technology.inProgress.map((x) => x.id));
+			const currentInProgressIds = new Set(c.technology.inProgress.filter((x) => x.slotted !== false).map((x) => x.id));
 			if (prevInProgressIds) {
 				for (const id of currentInProgressIds) {
 					if (!prevInProgressIds.has(id) && !(id in researchStartDate)) researchStartDate[id] = date;
 				}
+				for (const x of c.technology.inProgress) {
+					if (x.slotted === false && prevInProgressIds.has(x.id)) researchPauseDate[x.id] = date;
+				}
 			}
 			prevInProgressIds = currentInProgressIds;
+			if (!researchTrackingFrom) researchTrackingFrom = date;
+			for (const x of c.technology.inProgress) if (!(x.id in researchSeenInProgress)) researchSeenInProgress[x.id] = date;
 		}
 
 		if (c.production) {
@@ -415,6 +437,10 @@ function buildCountryTimeline(saves, tag) {
 		researchTimeline,
 		researchSnapshots,
 		researchStartDate,
+		researchPauseDate,
+		researchBonusUsed,
+		researchSeenInProgress,
+		researchTrackingFrom,
 		productionSnapshots,
 		productionEvents,
 		completedFocuses: accumulatedCompleted ? [...accumulatedCompleted] : [],

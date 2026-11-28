@@ -198,10 +198,14 @@ function parseTechnology(body) {
 	if (!body) return null;
 	// The real tech-id entries live one level deeper, under a "technologies" wrapper key
 	// (technology={ override_icons_tag="..." technologies={ engines_1={...} ... } }).
-	const outer = walkAndCapture(body, (k) => k === "technologies");
+	const outer = walkAndCapture(body, (k) => k === "technologies" || k === "slots" || k === "limited_use_bonus");
 	const inner = outer.get("technologies");
 	const techBody = inner && inner.length ? inner[0] : "";
 	const entries = walkAndCapture(techBody, () => true);
+	// Unslotting a tech keeps its research_points, so an entry with points is only actually
+	// being researched if it's also listed under slots={}; the rest are paused partial progress.
+	const slotsBody = (outer.get("slots") || [])[0];
+	const slottedIds = new Set(slotsBody ? walkAndCapture(slotsBody, () => true).keys() : []);
 	const done = [];
 	const inProgress = [];
 	for (const [id, bodies] of entries) {
@@ -221,11 +225,43 @@ function parseTechnology(body) {
 				done.push({ id, level: Number(level), date: date || null, designTeamBonus });
 			} else {
 				const points = firstMatch(/research_points=([\d.]+)/, entryBody);
-				if (points !== undefined) inProgress.push({ id, points: Number(points), designTeamBonus });
+				if (points !== undefined) {
+					// One-time research bonus (from a focus/decision) being spent on this tech:
+					// bonus=1 is +100%, and limited_use_bonus={ 2 } points at the id of the
+					// country-level bonus it came from. The save drops both once the tech finishes.
+					// The leading \s keeps this from matching design_team_bonus=.
+					const rb = firstMatch(/(?:^|\s)bonus=([\d.]+)/, entryBody);
+					const rbIds = firstMatch(/limited_use_bonus=\{([^}]*)\}/, entryBody);
+					inProgress.push({
+						id,
+						points: Number(points),
+						designTeamBonus,
+						slotted: !slotsBody || slottedIds.has(id),
+						researchBonus: rb === undefined ? null : Number(rb),
+						researchBonusIds: rbIds ? rbIds.trim().split(/\s+/).filter(Boolean).map(Number) : [],
+					});
+				}
 			}
 		}
 	}
-	return { done, inProgress };
+	// The country's pool of one-time research bonuses. Each is
+	// { bonus=1 [uses=1] [claim=1] id=2 name="GER_autarky_efforts" category=industry }; the name is
+	// the focus/decision that granted it. One that a tech is currently spending carries claim=1.
+	const researchBonuses = (outer.get("limited_use_bonus") || []).map((b) => {
+		const num = (re) => {
+			const v = firstMatch(re, b);
+			return v === undefined ? null : Number(v);
+		};
+		return {
+			id: num(/(?:^|\s)id=(\d+)/),
+			bonus: num(/(?:^|\s)bonus=([\d.]+)/),
+			uses: num(/(?:^|\s)uses=(\d+)/),
+			claimed: num(/(?:^|\s)claim=(\d+)/) === 1,
+			name: firstMatch(/name="([^"]*)"/, b) || "",
+			category: firstMatch(/category=(\w+)/, b) || "",
+		};
+	});
+	return { done, inProgress, researchBonuses };
 }
 
 function parseProductionLine(body) {

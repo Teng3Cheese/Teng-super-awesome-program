@@ -90,11 +90,21 @@
   .tab .tabPlayer { font-size: 10.5px; color: var(--muted); font-weight: normal; }
   .tab.active { background: var(--accent); color: #0b1220; border-color: var(--accent); }
   .tab.active .tabPlayer { color: #0b1220; opacity: .7; }
+  .tab.tinted { background: rgba(var(--tab-rgb), .16); border-color: rgba(var(--tab-rgb), .55); }
+  .tab.tinted:hover:not(:disabled) { background: rgba(var(--tab-rgb), .28); }
+  .tab.tinted.active { background: rgb(var(--tab-rgb)); border-color: rgb(var(--tab-rgb)); color: var(--tab-ink); }
+  .tab.tinted.active .tabPlayer { color: var(--tab-ink); opacity: .75; }
   .tab:disabled { opacity: .3; cursor: not-allowed; }
 
   main { padding: 0 20px 40px; display: none; }
-  .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
-  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  /* Two equal columns, so the gap between them sits in the middle of the page. minmax(0, …)
+     pins the split — plain `fr` columns grow to fit their widest unbreakable content (e.g.
+     long advisor names), so the layout used to shift from country to country. Anything too
+     wide now scrolls inside its own panel instead. */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .grid > * { min-width: 0; }
+  .grid .panel { overflow-x: auto; }
+  @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
 
   .panel {
     background: var(--panel);
@@ -109,6 +119,27 @@
   .replacedNote { color: var(--bad); opacity: .75; font-size: 11px; }
 
   .scroll { max-height: 340px; overflow-y: auto; }
+  /* Research panel tables */
+  .rtable { font-size: 12.5px; }
+  .rtable td { vertical-align: top; }
+  .rtable thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .rtable .c-date { width: 92px; white-space: nowrap; }
+  .rtable .c-took { width: 52px; white-space: nowrap; text-align: right; }
+  .rtable .c-prog { width: 150px; }
+  .rtable .tname { color: var(--text); }
+  .rtable .tsub, .rtable .muted, .muted { color: var(--muted); font-size: 11px; }
+  .rtable .grouprow td { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding-top: 8px; }
+  .chip { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 10.5px; margin: 1px 4px 1px 0; white-space: nowrap; }
+  .chip.team { background: #1e3a2a; color: var(--good); }
+  .chip.rb { background: #3a2a1e; color: var(--accent2); }
+  .chip.granted { background: #2a2f4a; color: var(--accent); }
+  .notMpWarn { color: var(--bad); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .conf { font-size: 9.5px; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; opacity: .85; cursor: help; white-space: nowrap; }
+  .conf-likely { color: var(--good); }
+  .conf-guess { color: var(--accent2); }
+  .conf-weak { color: var(--bad); }
+  .pbar { height: 5px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-top: 3px; }
+  .pbar > div { height: 100%; background: var(--accent); }
 
   .focusItem { display:flex; gap:10px; padding:5px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
   .focusItem:last-child { border-bottom: none; }
@@ -344,6 +375,7 @@ async function handleFiles(fileList) {
       // opposed to `parsed.date`, which is the in-game HOI4 calendar date — used for naming
       // the saved-analysis JSON after the real dates this batch was played, not "1938.7.1".
       parsed.fileLastModified = file.lastModified;
+      parsed.fileName = file.name;
       results.push(parsed);
     }
     done++;
@@ -367,12 +399,21 @@ function onDatasetReady() {
   if (gameIds.size > 1) {
     warn = ` ⚠ These files come from ${gameIds.size} different games (mixed game_unique_id) — timelines below may not make sense.`;
   }
+  // Flag single-player saves (at most one human player listed) inline, on the same line —
+  // they're still processed, just called out so a stray test save is easy to spot.
+  const notMp = loadedSaves.filter((s) => new Set(Object.values(s.playerCountries || {}).flat()).size <= 1);
+  if (notMp.length) {
+    const names = notMp.map((s) => escapeXML(s.fileName || fmtDate(s.date))).join(", ");
+    warn += ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "file" : "files"} ${names} ${notMp.length === 1 ? "is not a multiplayer save" : "are not multiplayer saves"}</span>`;
+  }
   el("datasetInfo").innerHTML = `Loaded <b>${info.length}</b> save(s), ${fmtDate(info[0]?.date)} → ${fmtDate(info[info.length-1]?.date)}.${warn}`;
   el("btnSaveCache").disabled = false;
 
   renderCountryTabs();
   if (!selectedTag || !timelines.countries[selectedTag] || !hasData(selectedTag)) {
-    selectedTag = TAGS.map(t=>t[0]).find(hasData) || null;
+    // Prefer a country someone actually played — AI-only ones are hidden from the tabs.
+    const tags = TAGS.map(t=>t[0]);
+    selectedTag = tags.find((tag) => hasData(tag) && getPlayersForTag(tag).length) || tags.find(hasData) || null;
   }
   renderCountryTabs();
   renderMain();
@@ -455,9 +496,21 @@ function renderCountryTabs() {
   const wrap = el("countryTabs");
   wrap.innerHTML = "";
   for (const [tag, name] of TAGS) {
+    const players = getPlayersForTag(tag);
+    // Once saves are loaded, countries nobody played (AI-only in every save) aren't shown.
+    if (timelines && !players.length) continue;
     const btn = document.createElement("button");
     btn.className = "tab" + (tag === selectedTag ? " active" : "");
-    const players = getPlayersForTag(tag);
+    // Tinted with the country's own map colour (country-colors.json); the selected tab is
+    // filled solid, with dark or light text depending on how bright that colour is.
+    const c = (window.COUNTRY_COLORS || {})[tag];
+    if (c) {
+      const rgb = `${c.r}, ${c.g}, ${c.b}`;
+      const bright = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255 > 0.55;
+      btn.style.setProperty("--tab-rgb", rgb);
+      btn.style.setProperty("--tab-ink", bright ? "#0b1220" : "#ffffff");
+      btn.classList.add("tinted");
+    }
     btn.innerHTML = `<span class="tabName">${escapeXML(name)}</span>` +
       (players.length ? `<span class="tabPlayer">${escapeXML(players.join(", "))}</span>` : "");
     const available = hasData(tag);
@@ -1433,46 +1486,310 @@ function resolveTechCategory(id) {
   return meta ? meta.category : null;
 }
 
-function techLabelWithCategory(id) {
-  const category = resolveTechCategory(id);
-  return category ? `<span style="color:var(--muted); font-size:11px;">[${escapeXML(category)}]</span> ${escapeXML(id)}` : escapeXML(id);
+// Display name for a tech: its in-game English name (tech-names.json, from extract-tech-names.js),
+// falling back to a prettified id for the few with no usable localisation.
+function techDisplayName(id) {
+  return (window.TECH_NAMES || {})[id] || prettifyToken(id);
 }
 
-// A design team assigned to a tech's category can grant it a speed bonus — this is the
-// in-game "boost" shown in a research slot's tooltip (design_team_bonus in the save, see
-// parseTechnology in parser.js). Shared by both the in-progress and completed tech rows below.
-function techBoostNote(designTeamBonus) {
+// Name on the first line, category underneath; the raw id stays available as a hover tooltip.
+function techCell(id, extraSub) {
+  const category = resolveTechCategory(id);
+  const sub = [category && escapeXML(category), extraSub].filter(Boolean).join(" · ");
+  return `<div class="tname" title="${escapeXML(id)}">${escapeXML(techDisplayName(id))}</div>${sub ? `<div class="tsub">${sub}</div>` : ""}`;
+}
+
+// A design team assigned to a tech's category can grant it a speed bonus — the in-game "boost"
+// shown in a research slot's tooltip (design_team_bonus in the save, see parseTechnology).
+function designTeamChip(designTeamBonus) {
   if (!designTeamBonus) return "";
-  return ` <span style="color:var(--good); font-size:11px;">+${Math.round(designTeamBonus * 100)}% boost</span>`;
+  return `<span class="chip team" title="Design team bonus">+${Math.round(designTeamBonus * 100)}% design team</span>`;
+}
+
+// One-time research bonuses name their source by focus id (GER_autarky_efforts), which the
+// focus-tree data already has a proper display name for; built lazily on first use.
+let focusNameIndex = null;
+function focusDisplayName(id) {
+  if (!focusNameIndex) {
+    focusNameIndex = {};
+    for (const tree of Object.values(window.FOCUS_TREES || {})) {
+      for (const f of tree.focuses || []) if (f.name) focusNameIndex[f.id] = f.name;
+    }
+  }
+  return focusNameIndex[id] || null;
+}
+
+function researchBonusSourceName(name) {
+  if (!name) return "unnamed source";
+  const focus = focusDisplayName(name);
+  if (focus) return focus;
+  // Special-project reward options (sp_nuclear_generic_reward_option_..._name) aren't focuses.
+  if (/^sp_\w*reward_option/.test(name)) return "Special project reward";
+  return prettifyToken(name.replace(/_(tech_)?bonus(_name)?$/, ""));
+}
+
+function researchCategoryName(cat) {
+  if (!cat) return "any";
+  return cat.replace(/^(mio_)?cat_/, "").replace(/_(tech|category)$/, "").replace(/_/g, " ");
+}
+
+// Display name for one entry of tech-bonus-sources.json.
+function bonusSourceLabel(s) {
+  const D = window.DOCTRINES || {};
+  if (s.type === "focus") return focusDisplayName(s.id) || prettifyToken(s.id);
+  if (s.type === "doctrine") {
+    const d = (D.subdoctrines || {})[s.id] || (D.grandDoctrines || {})[s.id];
+    return `${d ? d.name : prettifyToken(s.id)} doctrine`;
+  }
+  if (s.type === "decision") return `${prettifyToken(s.id.replace(/_decision$/, ""))} (decision)`;
+  if (s.type === "event") return `event ${s.id}`;
+  if (s.type === "history") return "starting bonus";
+  return prettifyToken(s.id);
+}
+
+// A bonus granted without a name is saved with name="", so the save can't say where it came
+// from. tech-bonus-sources.json lists every unnamed add_tech_bonus in the mod/game files; match
+// by category, keep only sources this country could actually have (focuses it completed,
+// doctrines it holds, its own decisions/events/history), and prefer an exact bonus-size match.
+// Returns a label, or null if nothing plausible is found.
+const bonusCtxCache = new WeakMap(); // timeline -> { focuses, doctrines } sets, built once
+// Focuses this country completed and doctrines it holds — what it could have been granted
+// research bonuses or free techs by. Shared by bonus-source and tech-grant detection.
+function countryResearchCtx(t) {
+  let ctx = bonusCtxCache.get(t);
+  if (!ctx) {
+    const focuses = new Set(t.focusEvents.filter((e) => e.kind === "completed" || e.kind === "completed_before_tracking").map((e) => e.id));
+    const doctrines = new Set([...((t.currentDoctrines || {}).sub || []), ...((t.currentDoctrines || {}).grand || [])]);
+    ctx = { focuses, doctrines };
+    bonusCtxCache.set(t, ctx);
+  }
+  return ctx;
+}
+function guessUnnamedBonusSource(src, t) {
+  const all = window.TECH_BONUS_SOURCES || [];
+  if (!t || !src.category) return null;
+  const { focuses, doctrines } = countryResearchCtx(t);
+  const ownsIt = (s) => {
+    if (s.type === "focus") return focuses.has(s.id);
+    if (s.type === "doctrine") return doctrines.has(s.id);
+    if (s.type === "history") return s.id === t.tag;
+    // Decisions/events/effects: only ones written for this country (tag-prefixed, possibly TPMP_TAG_).
+    return new RegExp(`^(TPMP_)?${t.tag}[_.]`).test(s.id);
+  };
+  const cands = all.filter((s) => s.categories.includes(src.category) && ownsIt(s));
+  if (!cands.length) return null;
+  const exact = cands.filter((s) => Math.abs(s.bonus - (src.bonus || 0)) < 1e-6);
+  const pick = exact.length ? exact : cands;
+  const names = [...new Set(pick.map(bonusSourceLabel))];
+  if (names.length > 3) return null;
+  // One exact match is as good as the files can tell us; several, or only a size mismatch, is
+  // a guess; several size mismatches is barely better than nothing.
+  let level;
+  if (exact.length) level = names.length === 1 ? "likely" : "guess";
+  else level = names.length === 1 ? "guess" : "weak";
+  return { text: names.join(" or "), level };
+}
+
+// How sure we are of a bonus/grant source, shown next to it. "known" shows nothing extra.
+const SOURCE_CONFIDENCE = {
+  likely: { label: "likely", tip: "Not named in the save: the only matching source this country took (same category and bonus size)" },
+  guess: { label: "guess", tip: "Not named in the save: several possible sources match, or the only match has a different bonus size" },
+  weak: { label: "weak guess", tip: "Not named in the save: several possible sources, none with the exact bonus size" },
+};
+function confidenceTag(level) {
+  const c = SOURCE_CONFIDENCE[level];
+  return c ? ` <span class="conf conf-${level}" title="${c.tip}">${c.label}</span>` : "";
+}
+
+// src = { name, category, bonus } — a bonus as stored in the save's pool. Returns HTML: the
+// source name, plus a confidence tag when it had to be guessed.
+function describeBonusSource(src, t) {
+  if (src.name) return `<span title="Named in the save">${escapeXML(researchBonusSourceName(src.name))}</span>`;
+  const g = guessUnnamedBonusSource(src, t);
+  if (g) return escapeXML(g.text) + confidenceTag(g.level);
+  return `<span class="muted" title="Not named in the save, and no matching source found in the mod files">unknown source (${escapeXML(researchCategoryName(src.category))})</span>`;
+}
+
+// rb = { bonus, sources: [{name, category, bonus}] } from timeline-builder's researchBonusUsed.
+function researchBonusChip(rb, t) {
+  if (!rb || !rb.bonus) return "";
+  const srcs = (rb.sources || []).map((s) => describeBonusSource({ bonus: rb.bonus, ...s }, t));
+  const from = srcs.length ? ` · ${srcs.join(", ")}` : "";
+  return `<span class="chip rb" title="One-time research bonus">+${Math.round(rb.bonus * 100)}%${from}</span>`;
+}
+
+// Whole days between two save dates ("1937.5.15.1").
+function daysBetween(a, b) {
+  const toUtc = (d) => {
+    const [y, m, day] = d.split(".").map(Number);
+    return Date.UTC(y, m - 1, day);
+  };
+  return Math.round((toUtc(b) - toUtc(a)) / 86400000);
+}
+
+// If a finished tech was never seen in a research slot, was it handed over by something this
+// country actually did? tech-grants.json lists everything that can set_technology it; keep only
+// focuses the country completed and its own (tag-prefixed) decisions/events/effects.
+function techGrantSource(id, t) {
+  const grants = (window.TECH_GRANTS || {})[id];
+  if (!grants) return null;
+  const { focuses } = countryResearchCtx(t);
+  const own = new RegExp(`^(TPMP_)?${t.tag}[_.]`);
+  const hit = grants.find((g) => (g.type === "focus" ? focuses.has(g.id) : g.type !== "history" && own.test(g.id)));
+  return hit ? bonusSourceLabel(hit) : null;
 }
 
 function renderResearchPanel(t) {
-  let html = `<h2>Research</h2>`;
+  const bonusUsed = t.researchBonusUsed || {};
+  const seen = t.researchSeenInProgress || {};
+  const trackingFromKey = t.researchTrackingFrom ? HOI4Parser.dateSortKey(t.researchTrackingFrom) : 0;
   const lastSnap = t.researchSnapshots[t.researchSnapshots.length - 1];
-  if (lastSnap && lastSnap.inProgress.length) {
-    // Per the user, a flat comma-joined sentence here wasn't useful — slotted date (when it was
-    // actually started, not just "currently in it") and whether a design team is boosting it
-    // matter as much as what the tech IS.
-    html += `<div class="sub">Currently researching (as of ${fmtDate(lastSnap.date)})</div>`;
-    html += `<div class="scroll" style="margin-bottom:10px;">`;
-    for (const x of lastSnap.inProgress) {
-      const startDate = t.researchStartDate[x.id];
-      const startLabel = startDate ? `slotted ${fmtDate(startDate)}` : `<span style="color:var(--muted)">slotted before tracking</span>`;
-      html += `<div class="focusItem"><div class="date">${x.points.toFixed(0)}pts</div><div class="name">${techLabelWithCategory(x.id)}${techBoostNote(x.designTeamBonus)}<div class="rowSubNote">${startLabel}</div></div></div>`;
+  const muted = (s) => `<span class="muted">${s}</span>`;
+  // Slotted before the first loaded save: say which date that is rather than a vague "before tracking".
+  const beforeLabel = muted(t.researchTrackingFrom ? `before ${fmtDate(t.researchTrackingFrom)}` : "before tracking");
+
+  // ---- Finished research: one row per tech, classified by how it got started ----
+  // slotted:  seen entering a slot between two loaded saves -> exact-ish slot date
+  // before:   already in a slot in the first loaded save, or finished before it
+  // granted:  never in a slot, and a focus/decision this country took grants it
+  // between:  never seen in a slot, finished after tracking began — researched entirely
+  //           between two saves (or granted by something we can't detect)
+  const rows = t.researchTimeline.map((tech) => {
+    const slot = t.researchStartDate[tech.id];
+    let kind, sortKey;
+    let grant = null;
+    if (slot) {
+      kind = "slotted";
+      sortKey = HOI4Parser.dateSortKey(slot);
+    } else if (seen[tech.id]) {
+      kind = "before";
+    } else if ((grant = techGrantSource(tech.id, t))) {
+      kind = "granted";
+    } else if (HOI4Parser.dateSortKey(tech.date) < trackingFromKey) {
+      kind = "before";
+    } else {
+      kind = "between";
     }
-    html += `</div>`;
+    // Before-tracking rows have no slot date, so they sit at the top (in finish order);
+    // granted/between rows sort by finish date, the best date we have for them.
+    if (kind === "before") sortKey = -1e12 + HOI4Parser.dateSortKey(tech.date);
+    else if (kind !== "slotted") sortKey = HOI4Parser.dateSortKey(tech.date);
+    return { tech, slot, kind, grant, sortKey };
+  });
+  rows.sort((a, b) => a.sortKey - b.sortKey);
+
+  const counts = { slotted: 0, before: 0, granted: 0, between: 0 };
+  for (const r of rows) counts[r.kind]++;
+
+  const active = lastSnap ? lastSnap.inProgress.filter((x) => x.slotted !== false) : [];
+  const paused = lastSnap ? lastSnap.inProgress.filter((x) => x.slotted === false) : [];
+
+  let html = `<h2>Research</h2>`;
+  const summary = [
+    `${rows.length} finished`,
+    counts.granted && `${counts.granted} granted`,
+    active.length && `${active.length} researching`,
+    paused.length && `${paused.length} paused`,
+  ].filter(Boolean);
+  html += `<div class="sub">${summary.join(" · ")}</div>`;
+
+  if (!rows.length) {
+    html += `<div class="empty">No research data found.</div>`;
+  } else {
+    // 1.35x the default .scroll height (340px) — this is the panel's main list.
+    html += `<div class="scroll" style="max-height:459px;"><table class="rtable"><thead><tr>
+      <th class="c-date">Slotted</th><th>Technology</th><th class="c-date">Finished</th><th class="c-took">Took</th><th>Bonuses</th>
+    </tr></thead><tbody>`;
+    for (const r of rows) {
+      const { tech } = r;
+      let slotCell;
+      if (r.kind === "slotted") slotCell = fmtDate(r.slot);
+      else if (r.kind === "granted") slotCell = `<span class="chip granted">granted</span>`;
+      else if (r.kind === "before") slotCell = beforeLabel;
+      else {
+        // Slotted some time after the last save before it finished — the best window we have.
+        const finishKey = HOI4Parser.dateSortKey(tech.date);
+        const prev = [...t.researchSnapshots].reverse().find((s) => HOI4Parser.dateSortKey(s.date) < finishKey);
+        slotCell = `<span class="muted" title="Never seen in a research slot: researched entirely between two loaded saves, or granted by something not detected">between saves</span>${prev ? `<div class="tsub">after ${fmtDate(prev.date)}</div>` : ""}`;
+      }
+      const took = r.kind === "slotted" ? `${daysBetween(r.slot, tech.date)}d` : muted("—");
+      const yearNote = techYearDiffLabel(techYearDiff(tech.id, tech.date));
+      const bonuses = designTeamChip(tech.designTeamBonus) + researchBonusChip(bonusUsed[tech.id], t);
+      html += `<tr>
+        <td class="c-date">${slotCell}</td>
+        <td>${techCell(tech.id, r.grant ? `granted by ${escapeXML(r.grant)}${confidenceTag("likely")}` : "")}</td>
+        <td class="c-date">${fmtDate(tech.date)}${yearNote ? `<div class="tsub">${yearNote.trim()}</div>` : ""}</td>
+        <td class="c-took">${took}</td>
+        <td>${bonuses || muted("—")}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
   }
-  html += `<div class="scroll">`;
-  if (!t.researchTimeline.length) html += `<div class="empty">No research data found.</div>`;
-  for (const tech of t.researchTimeline) {
-    const diff = techYearDiff(tech.id, tech.date);
-    const startDate = t.researchStartDate[tech.id];
-    const startNote = startDate
-      ? `<div class="rowSubNote">slotted ${fmtDate(startDate)}</div>`
-      : `<div class="rowSubNote">slotted before tracking</div>`;
-    html += `<div class="focusItem"><div class="date">${fmtDate(tech.date)}</div><div class="name">${techLabelWithCategory(tech.id)}${techYearDiffLabel(diff)}${techBoostNote(tech.designTeamBonus)}${startNote}</div></div>`;
+
+  // ---- Unfinished research (collapsed) ----
+  // The save only stores raw accumulated research_points. Checked against this campaign's own
+  // save history (711): every normal tech's total is exactly research_cost * 100 points. The one
+  // known exception is the fuel_refining/synth_oil chain (TPMP gives it extra hidden cost), so the
+  // percentage is capped at 99% rather than showing a bogus >100%.
+  const progressCell = (x) => {
+    const cost = (window.TECH_COSTS || {})[x.id];
+    const total = cost ? cost * 100 : null;
+    if (!total) return `${x.points.toFixed(0)} pts`;
+    const pct = Math.min(99, Math.round((x.points / total) * 100));
+    return `<div>${x.points.toFixed(0)} / ${total} pts <span class="muted">(${pct}%)</span></div><div class="pbar"><div style="width:${pct}%"></div></div>`;
+  };
+  const slotDateKey = (id) => (t.researchStartDate[id] ? HOI4Parser.dateSortKey(t.researchStartDate[id]) : -1);
+  const inProgressRow = (x, extraSub) => {
+    const slot = t.researchStartDate[x.id];
+    const bonuses = designTeamChip(x.designTeamBonus) + (x.researchBonus != null ? researchBonusChip(bonusUsed[x.id], t) : "");
+    return `<tr>
+      <td class="c-date">${slot ? fmtDate(slot) : beforeLabel}${extraSub ? `<div class="tsub">${extraSub}</div>` : ""}</td>
+      <td>${techCell(x.id)}</td>
+      <td class="c-prog">${progressCell(x)}</td>
+      <td>${bonuses || muted("—")}</td>
+    </tr>`;
+  };
+  if (active.length || paused.length) {
+    const label = [active.length && `${active.length} researching`, paused.length && `${paused.length} paused`].filter(Boolean).join(", ");
+    html += `<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">Unfinished research as of ${fmtDate(lastSnap.date)} (${label})</summary>`;
+    html += `<div class="scroll"><table class="rtable"><thead><tr>
+      <th class="c-date">Slotted</th><th>Technology</th><th class="c-prog">Progress</th><th>Bonuses</th>
+    </tr></thead><tbody>`;
+    if (active.length) {
+      html += `<tr class="grouprow"><td colspan="4">Researching now</td></tr>`;
+      for (const x of [...active].sort((a, b) => slotDateKey(a.id) - slotDateKey(b.id))) html += inProgressRow(x);
+    }
+    // Pulled out of a slot with progress kept — HOI4 holds onto it, so it'll resume from here.
+    if (paused.length) {
+      html += `<tr class="grouprow"><td colspan="4">Paused, partly researched (not in a slot)</td></tr>`;
+      for (const x of [...paused].sort((a, b) => slotDateKey(a.id) - slotDateKey(b.id))) {
+        const p = t.researchPauseDate[x.id];
+        html += inProgressRow(x, p ? `paused ${fmtDate(p)}` : "paused before tracking");
+      }
+    }
+    html += `</tbody></table></div></details>`;
   }
-  html += `</div>`;
+
+  // ---- Unused research bonuses (collapsed) ----
+  // Bonuses still in the country's pool that no in-progress tech (slotted or paused) is spending.
+  const pool = (lastSnap && lastSnap.researchBonuses) || [];
+  const spending = new Set(lastSnap ? lastSnap.inProgress.flatMap((x) => x.researchBonusIds || []) : []);
+  const unused = pool.filter((b) => !spending.has(b.id));
+  if (unused.length) {
+    html += `<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">Unused research bonuses as of ${fmtDate(lastSnap.date)} (${unused.length})</summary>`;
+    html += `<div class="scroll"><table class="rtable"><thead><tr>
+      <th class="c-took">Bonus</th><th>Applies to</th><th>From</th><th class="c-took">Uses</th>
+    </tr></thead><tbody>`;
+    for (const b of [...unused].sort((a, b2) => (b2.bonus || 0) - (a.bonus || 0))) {
+      html += `<tr>
+        <td class="c-took"><span class="chip rb">+${Math.round((b.bonus || 0) * 100)}%</span></td>
+        <td>${escapeXML(researchCategoryName(b.category))}</td>
+        <td>${describeBonusSource(b, t)}</td>
+        <td class="c-took">${b.uses > 1 ? b.uses : 1}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div></details>`;
+  }
   return html;
 }
 
@@ -2120,6 +2437,10 @@ el("cacheInput").onchange = (e) => { if (e.target.files[0]) loadCache(e.target.f
 <script>window.LAW_IDEAS = /*__LAW_IDEAS__*/;</script>
 <script>window.CHARACTER_NAMES = /*__CHARACTER_NAMES__*/;</script>
 <script>window.TECH_YEARS = /*__TECH_YEARS__*/;</script>
+<script>window.TECH_COSTS = /*__TECH_COSTS__*/;</script>
+<script>window.TECH_BONUS_SOURCES = /*__TECH_BONUS_SOURCES__*/;</script>
+<script>window.TECH_NAMES = /*__TECH_NAMES__*/;</script>
+<script>window.TECH_GRANTS = /*__TECH_GRANTS__*/;</script>
 <script>window.EQUIPMENT_CATEGORIES = /*__EQUIPMENT_CATEGORIES__*/;</script>
 <script>window.TECH_CATEGORIES = /*__TECH_CATEGORIES__*/;</script>
 <script>window.COUNTRY_COLORS = /*__COUNTRY_COLORS__*/;</script>

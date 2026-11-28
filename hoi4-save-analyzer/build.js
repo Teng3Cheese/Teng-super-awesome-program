@@ -11,6 +11,10 @@
 //   - LAW_IDEAS: law-ideas.json (from extract-idea-metadata.js)
 //   - CHARACTER_NAMES: character-names.json (from extract-character-names.js)
 //   - TECH_YEARS: tech-years.json (from extract-tech-years.js)
+//   - TECH_COSTS: tech-costs.json (from extract-tech-costs.js)
+//   - TECH_BONUS_SOURCES: tech-bonus-sources.json (from extract-tech-bonus-sources.js)
+//   - TECH_NAMES: tech-names.json (from extract-tech-names.js)
+//   - TECH_GRANTS: tech-grants.json (from extract-tech-grants.js)
 //   - EQUIPMENT_CATEGORIES: equipment-categories.json (from extract-equipment-categories.js)
 //   - TECH_CATEGORIES: tech-categories.json (from extract-tech-categories.js)
 //
@@ -29,6 +33,10 @@ const focusTrees = fs.readFileSync("focus-trees.json", "utf8");
 const lawIdeas = fs.readFileSync("law-ideas.json", "utf8");
 const characterNames = fs.readFileSync("character-names.json", "utf8");
 const techYears = fs.readFileSync("tech-years.json", "utf8");
+const techCosts = fs.readFileSync("tech-costs.json", "utf8");
+const techBonusSources = fs.readFileSync("tech-bonus-sources.json", "utf8");
+const techNames = fs.readFileSync("tech-names.json", "utf8");
+const techGrants = fs.readFileSync("tech-grants.json", "utf8");
 const equipmentCategories = fs.readFileSync("equipment-categories.json", "utf8");
 const techCategories = fs.readFileSync("tech-categories.json", "utf8");
 const countryColors = fs.readFileSync("country-colors.json", "utf8");
@@ -52,6 +60,10 @@ inline("/*__FOCUS_TREES__*/", focusTrees);
 inline("/*__LAW_IDEAS__*/", lawIdeas);
 inline("/*__CHARACTER_NAMES__*/", characterNames);
 inline("/*__TECH_YEARS__*/", techYears);
+inline("/*__TECH_COSTS__*/", techCosts);
+inline("/*__TECH_BONUS_SOURCES__*/", techBonusSources);
+inline("/*__TECH_NAMES__*/", techNames);
+inline("/*__TECH_GRANTS__*/", techGrants);
 inline("/*__EQUIPMENT_CATEGORIES__*/", equipmentCategories);
 inline("/*__TECH_CATEGORIES__*/", techCategories);
 inline("/*__COUNTRY_COLORS__*/", countryColors);
