@@ -48,6 +48,12 @@
   button:disabled { opacity: .4; cursor: not-allowed; }
   input[type=file] { display: none; }
 
+  #gamePicker { margin: 16px 20px 0; display: none; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #gamePicker .pickerLabel { color: var(--muted); font-size: 13px; margin-right: 4px; }
+  #gamePicker button { text-align: left; }
+  #gamePicker button small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  #gamePicker button.active { border-color: var(--accent); background: #1a2230; }
+
   #dropzone {
     margin: 16px 20px;
     border: 2px dashed var(--border);
@@ -215,6 +221,8 @@
   <input type="file" id="cacheInput" accept=".json" />
 </header>
 
+<div id="gamePicker"></div>
+
 <div id="dropzone">
   Drag a week's <code>.hoi4</code> autosave files here
   <div class="actions">
@@ -247,6 +255,7 @@ const TAGS = [
 const TAG_NAMES = Object.fromEntries(TAGS);
 
 let loadedSaves = [];     // array of parseSave() results
+let gameFocusTrees = null; // a baked game's own focus trees (as they were that day), else null
 let timelines = null;     // buildAllTimelines() result
 let advisorRoster = new Map(); // characterId -> {name, slot, ideaToken, cost}, built once per batch
 let equipmentRoster = new Map(); // equipmentVariantId -> archetype id (e.g. "light_tank_chassis_1936"), built once per batch
@@ -256,7 +265,6 @@ let activeDoctrineFolder = "land"; // which of the Army/Navy/Air doctrine tabs i
 let armyViewMode = "current"; // "current" | "warEntry" — which Army sub-tab is showing
 let productionSliderIndex = null; // null = "show the latest snapshot" (reset whenever the selected country changes)
 let constructionSliderIndex = null; // same idea, for the separate Construction panel's own slider
-let worker = null;
 
 const el = (id) => document.getElementById(id);
 
@@ -280,110 +288,148 @@ function fmtDate(d) {
 const WORKER_BLOB_SOURCE = /*__WORKER_BLOB_SOURCE__*/;
 
 
+// Saves are parsed by a small pool of workers at once (one file per worker at a time), so a
+// batch uses several CPU cores instead of one. Capped at 4: each in-flight save holds its
+// decoded text (60-170MB) in its worker's memory, so more workers mostly just costs RAM.
 // If even a Blob-based worker somehow fails (very old browser, strict CSP), fall back
 // to parsing on the main thread rather than silently doing nothing.
+const WORKER_POOL_MAX = 4;
 let workerBroken = false;
 let workerBlobUrl = null;
-function getWorker() {
-  if (!worker) {
-    if (!workerBlobUrl) {
-      const blob = new Blob([WORKER_BLOB_SOURCE], { type: "application/javascript" });
-      workerBlobUrl = URL.createObjectURL(blob);
-    }
-    worker = new Worker(workerBlobUrl);
+let nextWorkerJobId = 1;
+
+function createParseWorker() {
+  if (!workerBlobUrl) {
+    const blob = new Blob([WORKER_BLOB_SOURCE], { type: "application/javascript" });
+    workerBlobUrl = URL.createObjectURL(blob);
   }
-  return worker;
+  return new Worker(workerBlobUrl);
 }
 
-function parseOneFileViaWorker(file, text) {
-  const w = getWorker();
+// Hands one File to a worker, which reads, decodes and parses it itself (no multi-MB string
+// copy between threads). Resolves with { ok, result, roster } or { ok: false, error };
+// rejects if the worker itself is unusable (failed to load, crashed, or timed out).
+function parseFileInWorker(w, file, withRoster) {
+  const id = nextWorkerJobId++;
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("worker timed out")), 15000);
-    const handler = (e) => {
-      if (e.data.name !== file.name) return;
+    const cleanup = () => {
       clearTimeout(timeout);
       w.removeEventListener("message", handler);
       w.removeEventListener("error", errHandler);
+    };
+    const timeout = setTimeout(() => { cleanup(); reject(new Error("worker timed out")); }, 60000);
+    const handler = (e) => {
+      if (e.data.id !== id) return;
+      cleanup();
       resolve(e.data);
     };
     const errHandler = (e) => {
-      clearTimeout(timeout);
-      w.removeEventListener("message", handler);
-      w.removeEventListener("error", errHandler);
+      cleanup();
       reject(e.error || new Error(e.message || "worker error"));
     };
     w.addEventListener("message", handler);
     w.addEventListener("error", errHandler);
-    w.postMessage({ id: file.name, name: file.name, text });
+    w.postMessage({ id, file, withRoster });
   });
 }
 
 async function handleFiles(fileList) {
   const files = [...fileList].filter(f => f.name.toLowerCase().endsWith(".hoi4"));
   if (!files.length) return;
+  setActiveGame(null);
 
   el("progressWrap").style.display = "block";
   el("progressLabel").textContent = `Parsing 0 / ${files.length}...`;
   el("progressFill").style.width = "0%";
 
-  // Character/equipment ids only ever get ADDED over a game, never removed, so whichever
-  // save has seen the most of them (in practice, the save with the most content — i.e. the
-  // largest file) gives the most complete roster. Picking by file size (known without
-  // reading anything) is far cheaper than parsing every file's character_manager/equipments
-  // section just to find the latest one (each takes real time — see the comment on
-  // extractAdvisorRoster), and more reliable than "whichever file happens to be first",
-  // which could miss anything added later in the game.
+  // The advisor/equipment rosters are built from the largest save (the most complete set) —
+  // by whichever worker parses that file, from the same decoded text.
   const rosterFile = files.reduce((best, f) => (f.size || 0) > (best.size || 0) ? f : best, files[0]);
-  try {
-    const rosterText = await rosterFile.text();
-    advisorRoster = HOI4Parser.extractAdvisorRoster(rosterText);
-    equipmentRoster = HOI4Parser.extractEquipmentRoster(rosterText);
-  } catch (err) {
-    console.warn("Could not build advisor/equipment roster:", err);
-  }
+  let roster = null;
 
-  const results = [];
+  // results[i] stays undefined until file i is dealt with; null = failed to parse (skipped).
+  const results = new Array(files.length);
   let done = 0;
-
-  for (const file of files) {
-    const text = await file.text();
-    let parsed = null;
-
-    if (!workerBroken) {
-      try {
-        const result = await parseOneFileViaWorker(file, text);
-        if (result.ok) parsed = result.result;
-        else console.error("Worker failed to parse", file.name, result.error);
-      } catch (err) {
-        console.warn("Worker unavailable, falling back to main-thread parsing:", err);
-        workerBroken = true;
-      }
-    }
-
-    if (parsed === null && workerBroken) {
-      // Main-thread fallback. Yield to the event loop first so the progress bar paints.
-      await new Promise((r) => setTimeout(r, 0));
-      try {
-        parsed = HOI4Parser.parseSave(text);
-      } catch (err) {
-        console.error("Failed to parse", file.name, err);
-      }
-    }
-
+  const finish = (i, parsed) => {
+    const file = files[i];
     if (parsed) {
       // file.lastModified is when the OS actually wrote this .hoi4 (real-world time), as
       // opposed to `parsed.date`, which is the in-game HOI4 calendar date — used for naming
       // the saved-analysis JSON after the real dates this batch was played, not "1938.7.1".
       parsed.fileLastModified = file.lastModified;
       parsed.fileName = file.name;
-      results.push(parsed);
     }
+    results[i] = parsed || null;
     done++;
     el("progressFill").style.width = `${(done / files.length) * 100}%`;
     el("progressLabel").textContent = `Parsing ${done} / ${files.length}...${workerBroken ? " (background workers unavailable, running on main thread)" : ""} (${file.name})`;
+  };
+
+  if (!workerBroken) {
+    const poolSize = Math.max(1, Math.min(WORKER_POOL_MAX, (navigator.hardwareConcurrency || 2) - 1, files.length));
+    const pool = [];
+    try {
+      for (let k = 0; k < poolSize; k++) pool.push(createParseWorker());
+    } catch (err) {
+      console.warn("Worker unavailable, falling back to main-thread parsing:", err);
+      workerBroken = true;
+    }
+    let next = 0;
+    const runWorker = async (w) => {
+      while (!workerBroken && next < files.length) {
+        const i = next++;
+        const file = files[i];
+        try {
+          const res = await parseFileInWorker(w, file, file === rosterFile);
+          if (res.roster) roster = res.roster;
+          if (res.ok) {
+            finish(i, res.result);
+          } else {
+            console.error("Worker failed to parse", file.name, res.error);
+            finish(i, null);
+          }
+        } catch (err) {
+          // The worker itself is unusable — stop handing out files; whatever is left
+          // (including this one) gets parsed on the main thread below.
+          console.warn("Worker unavailable, falling back to main-thread parsing:", err);
+          workerBroken = true;
+        }
+      }
+    };
+    if (!workerBroken) await Promise.all(pool.map(runWorker));
+    // Free the workers (and the decoded text they may still hold) once the batch is done.
+    for (const w of pool) w.terminate();
   }
 
-  loadedSaves = results;
+  // Main-thread fallback for anything the workers didn't get to.
+  for (let i = 0; i < files.length; i++) {
+    if (results[i] !== undefined) continue;
+    const file = files[i];
+    // Yield to the event loop first so the progress bar paints.
+    await new Promise((r) => setTimeout(r, 0));
+    let parsed = null;
+    try {
+      const text = await file.text();
+      parsed = HOI4Parser.parseSave(text);
+      if (file === rosterFile && !roster) {
+        roster = { advisors: HOI4Parser.extractAdvisorRoster(text), equipment: HOI4Parser.extractEquipmentRoster(text) };
+      }
+    } catch (err) {
+      console.error("Failed to parse", file.name, err);
+    }
+    finish(i, parsed);
+  }
+
+  if (roster) {
+    advisorRoster = roster.advisors;
+    equipmentRoster = roster.equipment;
+  } else {
+    console.warn("Could not build advisor/equipment roster from", rosterFile.name);
+  }
+
+  loadedSaves = results.filter(Boolean);
+  gameFocusTrees = null;
+  focusNameIndex = null;
   el("progressLabel").textContent = `Parsed ${done} / ${files.length}.`;
   setTimeout(() => { el("progressWrap").style.display = "none"; }, 800);
 
@@ -435,7 +481,7 @@ function fmtRealDate(ms) {
 }
 
 function saveCache() {
-  const payload = { version: 3, savedAt: new Date().toISOString(), saves: loadedSaves, advisorRoster: [...advisorRoster.entries()], equipmentRoster: [...equipmentRoster.entries()] };
+  const payload = { version: 3, savedAt: new Date().toISOString(), saves: loadedSaves, advisorRoster: [...advisorRoster.entries()], equipmentRoster: [...equipmentRoster.entries()], focusTrees: gameFocusTrees || undefined };
   const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -460,20 +506,95 @@ function saveCache() {
   URL.revokeObjectURL(url);
 }
 
+// The mod's current focus trees, with the loaded game's own versions on top if it has any.
+function focusTrees() {
+  return gameFocusTrees ? { ...window.FOCUS_TREES, ...gameFocusTrees } : (window.FOCUS_TREES || {});
+}
+
+function applyAnalysis(payload) {
+  gameFocusTrees = payload.focusTrees || null;
+  focusNameIndex = null;
+  loadedSaves = payload.saves || [];
+  advisorRoster = new Map(payload.advisorRoster || []);
+  equipmentRoster = new Map(payload.equipmentRoster || []);
+  selectedFocusEraTreeId = null;
+  onDatasetReady();
+}
+
 function loadCache(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const payload = JSON.parse(reader.result);
-      loadedSaves = payload.saves || [];
-      advisorRoster = new Map(payload.advisorRoster || []);
-      equipmentRoster = new Map(payload.equipmentRoster || []);
-      onDatasetReady();
+      applyAnalysis(JSON.parse(reader.result));
+      setActiveGame(null);
     } catch (err) {
       alert("Could not read that cache file: " + err.message);
     }
   };
   reader.readAsText(file);
+}
+
+// ---------- Ready-made games (games/, written by bake-game.js) ----------
+
+let activeGameId = null;
+
+function setActiveGame(id) {
+  activeGameId = id;
+  for (const b of el("gamePicker").querySelectorAll("button")) b.classList.toggle("active", b.dataset.game === id);
+}
+
+// Shows the list of baked games. Only works when the page comes from a website: opened straight
+// from disk the browser blocks reading games/, so the list just stays hidden.
+async function initGamePicker() {
+  let games;
+  try {
+    const res = await fetch("games/games.json", { cache: "no-cache" });
+    if (!res.ok) return;
+    games = await res.json();
+  } catch (err) {
+    return;
+  }
+  if (!games.length) return;
+  const wrap = el("gamePicker");
+  wrap.innerHTML = `<span class="pickerLabel">Pick a game:</span>`;
+  for (const g of games) {
+    const btn = document.createElement("button");
+    btn.dataset.game = g.id;
+    btn.innerHTML = `${escapeXML(g.title)}<small>${g.saves} saves</small>`;
+    btn.onclick = () => loadGame(g);
+    wrap.appendChild(btn);
+  }
+  wrap.style.display = "flex";
+}
+
+async function loadGame(g) {
+  setActiveGame(g.id);
+  el("progressWrap").style.display = "block";
+  el("progressFill").style.width = "0%";
+  el("progressLabel").textContent = `Loading ${g.title}...`;
+  try {
+    const res = await fetch(`games/${g.id}.json.gz?v=${g.bakedAt}`);
+    if (!res.ok) throw new Error(`server said ${res.status}`);
+    const total = Number(res.headers.get("Content-Length")) || 0;
+    let got = 0;
+    const counted = res.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        got += chunk.length;
+        if (total && activeGameId === g.id) el("progressFill").style.width = `${Math.min(100, (got / total) * 100)}%`;
+        controller.enqueue(chunk);
+      },
+    }));
+    const payload = await new Response(counted.pipeThrough(new DecompressionStream("gzip"))).json();
+    if (activeGameId !== g.id) return; // something else was picked while this was downloading
+    el("progressWrap").style.display = "none";
+    applyAnalysis(payload);
+  } catch (err) {
+    if (activeGameId !== g.id) return;
+    console.error("Could not load game", g.id, err);
+    setActiveGame(null);
+    el("progressFill").style.width = "0%";
+    el("progressLabel").textContent = `Could not load ${g.title}: ${err.message}`;
+  }
 }
 
 // ---------- UI: country tabs ----------
@@ -576,16 +697,10 @@ function completionRankHue(rank, maxRank) {
 // larger size rather than blurrily stretching a fixed-resolution bitmap. On-screen size is
 // unaffected since this only touches the canvas/export step, not the SVG's own dimensions.
 //
-// A flat multiplier doesn't actually keep boxes a consistent SIZE across countries, even
-// though it keeps them at a consistent PIXEL count: every focus box is the same fixed
-// NODE_W/NODE_H in SVG units regardless of how many focuses a country has, so a huge tree
-// (more focuses = wider/taller canvas, same box size) just means more canvas around
-// identically-sized boxes — and the moment that PNG gets viewed at a normal "fit to screen"
-// zoom (which is how any image viewer opens a multi-thousand-pixel image), the wider canvas
-// gets zoomed out further, making the boxes look visibly smaller than a small country's
-// despite being the same real pixel size. Growing the scale with tree width compensates for
-// that — sqrt-dampened and capped so a huge tree's export doesn't balloon into an
-// unreasonable file size.
+// Used by the full country poster only (the standalone tree export below uses a fixed
+// scale instead): grows the scale with tree width, sqrt-dampened and capped, so a huge tree
+// on the poster doesn't shrink to nothing at "fit to screen" zoom without the poster's file
+// size ballooning.
 function computeExportScale(treeWidth) {
   const REFERENCE_WIDTH = 3000, MIN_SCALE = 1.3, MAX_SCALE = 2.6;
   return Math.min(MAX_SCALE, MIN_SCALE * Math.sqrt(Math.max(treeWidth, REFERENCE_WIDTH) / REFERENCE_WIDTH));
@@ -631,13 +746,29 @@ function svgMarkupToPNG(svgMarkup, width, height, filename) {
   img.src = svgUrl;
 }
 
+// Every focus box in an exported tree PNG comes out the same size in pixels, whatever the
+// country or however big its tree: NODE_W x NODE_H (82 x 40 SVG units) x 6 = 492 x 240 px,
+// with ~54px label text. A bigger tree just makes a bigger image, never smaller boxes.
+const TREE_EXPORT_SCALE = 6;
+// Browser canvas limits (Chrome: 32767 px per side, ~268M px in total). Past these the export
+// would come out blank, so a tree too big for the fixed scale is scaled down just enough to
+// fit. Every tree currently bundled fits at 6x (see COL_W in renderFocusMapPanel).
+const CANVAS_MAX_SIDE = 32767, CANVAS_MAX_AREA = 268435456;
+
 function exportFocusMapPNG(tag) {
   const svgEl = document.getElementById("focusMapSvg");
   if (!svgEl) return;
   const nativeWidth = Number(svgEl.getAttribute("width"));
-  const scale = computeExportScale(nativeWidth);
-  const width = nativeWidth * scale;
-  const height = Number(svgEl.getAttribute("height")) * scale;
+  const nativeHeight = Number(svgEl.getAttribute("height"));
+  const scale = Math.min(
+    TREE_EXPORT_SCALE,
+    CANVAS_MAX_SIDE / nativeWidth,
+    CANVAS_MAX_SIDE / nativeHeight,
+    Math.sqrt(CANVAS_MAX_AREA / (nativeWidth * nativeHeight)),
+  );
+  if (scale < TREE_EXPORT_SCALE) console.warn(`Focus tree too big for ${TREE_EXPORT_SCALE}x export; using ${scale.toFixed(2)}x to stay within browser canvas limits.`);
+  const width = Math.floor(nativeWidth * scale);
+  const height = Math.floor(nativeHeight * scale);
   svgMarkupToPNG(svgEl.outerHTML, width, height, `hoi4_focus_map_${tag}.png`);
 }
 
@@ -951,6 +1082,100 @@ function exportCountryPosterPNG(tag) {
   svgMarkupToPNG(svgMarkup, WIDTH * posterScale, totalHeight * posterScale, `hoi4_poster_${tag}.png`);
 }
 
+// Works out which column each focus is drawn in (Map of focus id -> column). Starts from the
+// in-game layout and repeatedly slides everything on the right one column left, as long as that
+// only uses up slack between branches. Branches move as rigid pieces, so their shape survives:
+//  - a focus directly below its parent, or within 2 columns of it, keeps that exact offset
+//  - children mirrored either side of a parent (and parents either side of a child) in the same row stay mirrored
+//  - mutually exclusive focuses keep their spacing
+//  - lines to far-off children may get shorter, never longer
+//  - boxes stay 2+ columns apart in a row, and never newly line up above/below an unrelated box
+const focusColumnsCache = new WeakMap();
+function focusColumns(focuses) {
+  if (focusColumnsCache.has(focuses)) return focusColumnsCache.get(focuses);
+  const minX = Math.min(...focuses.map(f => f.absX));
+  const nodes = focuses.map(f => ({ id: f.id, x: f.absX - minX, y: f.absY }));
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const locked = [];  // [a, b]: always move together
+  const lines = [];   // [left, right]: may only get closer, and no closer than 2
+  const linked = new Set();
+  const spokes = new Map(); // focus -> its lines up, and its lines down, for spotting mirrored pairs
+  const addSpoke = (key, n, d) => { if (!spokes.has(key)) spokes.set(key, []); spokes.get(key).push([n, d]); };
+  const blockers = [...nodes]; // boxes, plus waypoints where a straight line passes through a row
+  for (const f of focuses) {
+    const b = byId.get(f.id);
+    for (const m of f.mutex || []) if (byId.has(m)) locked.push([b, byId.get(m)]);
+    for (const reqId of new Set(f.prereqGroups.flat())) {
+      const a = byId.get(reqId);
+      if (!a) continue;
+      linked.add(a.id + "|" + b.id).add(b.id + "|" + a.id);
+      const d = b.x - a.x;
+      addSpoke("down " + a.id, b, d);
+      addSpoke("up " + b.id, a, -d);
+      if (Math.abs(d) <= 2) locked.push([a, b]);
+      else lines.push(d > 0 ? [a, b] : [b, a]);
+      if (d === 0) {
+        for (let y = a.y + 1; y < b.y; y++) {
+          const w = { id: a.id, x: a.x, y, waypoint: true };
+          blockers.push(w);
+          locked.push([a, w]);
+        }
+      }
+    }
+  }
+  for (const list of spokes.values()) {
+    for (const [n, d] of list) for (const [m, e] of list) if (d > 0 && e === -d && n.y === m.y) locked.push([n, m]);
+  }
+
+  // Pairs that could bump into each other: same row (2 apart) or neighbouring rows (1 apart).
+  const near = [];
+  for (const a of blockers) {
+    for (const b of blockers) {
+      const dy = Math.abs(a.y - b.y);
+      if (a === b || dy > 1 || b.x < a.x || (a.waypoint && b.waypoint)) continue;
+      if (dy === 1 && (a.waypoint || b.waypoint || linked.has(a.id + "|" + b.id))) continue;
+      near.push([a, b, dy === 0 && !a.waypoint && !b.waypoint ? 2 : 1]);
+    }
+  }
+
+  for (;;) {
+    // Everything in the last column has to move; pull along whatever the rules say must follow.
+    // If that drags the first column along too, there's no slack left.
+    const follow = new Map();
+    const add = (a, b) => { if (!follow.has(a)) follow.set(a, []); follow.get(a).push(b); };
+    for (const [a, b] of locked) { add(a, b); add(b, a); }
+    for (const [l, r] of lines) { add(l, r); if (r.x - l.x <= 2) add(r, l); }
+    for (const [l, r, gap] of near) if (r.x - l.x <= gap) add(r, l);
+    const maxX = Math.max(...nodes.map(n => n.x));
+    const moving = new Set(nodes.filter(n => n.x === maxX));
+    for (const n of moving) for (const m of follow.get(n) || []) moving.add(m);
+    if (maxX === 0 || [...moving].some(n => n.x === 0)) break;
+    for (const n of moving) n.x--;
+  }
+  const cols = new Map(nodes.map(n => [n.id, n.x]));
+  focusColumnsCache.set(focuses, cols);
+  return cols;
+}
+
+// Splits a focus name over at most two lines that fit inside its box (measured in the page's own
+// font), ending in "…" if it still doesn't fit.
+let labelMeasureCtx = null;
+function wrapFocusLabel(name, maxWidth, bold) {
+  if (!labelMeasureCtx) labelMeasureCtx = document.createElement("canvas").getContext("2d");
+  labelMeasureCtx.font = `${bold ? 600 : 400} 9px ${getComputedStyle(document.body).fontFamily}`;
+  const fits = (str) => labelMeasureCtx.measureText(str).width <= maxWidth;
+  const clip = (str) => {
+    if (fits(str)) return str;
+    while (str.length > 1 && !fits(str + "…")) str = str.slice(0, -1);
+    return str.trimEnd() + "…";
+  };
+  if (fits(name)) return [name];
+  const words = name.split(" ");
+  let first = words.shift();
+  while (words.length && fits(first + " " + words[0])) first += " " + words.shift();
+  return words.length ? [clip(first), clip(words.join(" "))] : [clip(first)];
+}
+
 function renderFocusMapPanel(t, tag) {
   const eras = t.focusTreeEras || [];
   // Some countries switch their active focus tree mid-game (e.g. France: french_focus
@@ -973,7 +1198,7 @@ function renderFocusMapPanel(t, tag) {
       }).join("") + `</div>`;
   }
 
-  const tree = treeId && window.FOCUS_TREES && window.FOCUS_TREES[treeId];
+  const tree = treeId && focusTrees()[treeId];
   if (!tree || !tree.focuses || !tree.focuses.length) {
     return `<h2>National Focus Map</h2>${eraPicker}<div class="empty">No focus tree data bundled for tree "${escapeXML(treeId || "unknown")}" (used by this save). The mod may have changed since focus-trees.json was last generated — re-run extract-focus-trees.js.</div>`;
   }
@@ -988,14 +1213,16 @@ function renderFocusMapPanel(t, tag) {
   const completionRank = new Map(t.completedFocuses.map((id, i) => [id, i]));
   const maxRank = Math.max(0, t.completedFocuses.length - 1);
 
-  const COL_W = 92, ROW_H = 64, NODE_W = 82, NODE_H = 40;
-  const minX = Math.min(...focuses.map(f => f.absX));
+  // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
+  // to be half a box (plus gap) wide. Same shapes as in-game, just narrower.
+  const COL_W = 46, ROW_H = 64, NODE_W = 82, NODE_H = 40;
+  const cols = focusColumns(focuses);
+  const maxCol = Math.max(...cols.values());
   const minY = Math.min(...focuses.map(f => f.absY));
-  const maxX = Math.max(...focuses.map(f => f.absX));
   const maxY = Math.max(...focuses.map(f => f.absY));
-  const px = (x) => (x - minX) * COL_W + 20;
+  const px = (id) => cols.get(id) * COL_W + 20;
   const py = (y) => (y - minY) * ROW_H + 20;
-  const width = px(maxX) + NODE_W + 20;
+  const width = maxCol * COL_W + 20 + NODE_W + 20;
   const height = py(maxY) + NODE_H + 20;
 
   let edges = "";
@@ -1004,8 +1231,8 @@ function renderFocusMapPanel(t, tag) {
       for (const reqId of group) {
         const req = byId.get(reqId);
         if (!req) continue;
-        const x1 = px(req.absX) + NODE_W / 2, y1 = py(req.absY) + NODE_H;
-        const x2 = px(f.absX) + NODE_W / 2, y2 = py(f.absY);
+        const x1 = px(req.id) + NODE_W / 2, y1 = py(req.absY) + NODE_H;
+        const x2 = px(f.id) + NODE_W / 2, y2 = py(f.absY);
         const midY = (y1 + y2) / 2;
         const done = completed.has(f.id);
         edges += `<path d="M${x1},${y1} C${x1},${midY} ${x2},${midY} ${x2},${y2}" fill="none" stroke="${done ? '#3d6b4a' : '#39404f'}" stroke-width="1.5"/>`;
@@ -1015,7 +1242,7 @@ function renderFocusMapPanel(t, tag) {
 
   let nodes = "";
   for (const f of focuses) {
-    const x = px(f.absX), y = py(f.absY);
+    const x = px(f.id), y = py(f.absY);
     const isDone = completed.has(f.id);
     const isCurrent = current && current.id === f.id;
     let fill = "#2a2f3a", stroke = "#454d5e", textColor = "#9098ab";
@@ -1024,7 +1251,9 @@ function renderFocusMapPanel(t, tag) {
       fill = `hsl(${hue}, 35%, 16%)`; stroke = `hsl(${hue}, 55%, 55%)`; textColor = `hsl(${hue}, 60%, 78%)`;
     }
     if (isCurrent) { fill = "#4a3416"; stroke = "#ffb454"; textColor = "#ffd699"; }
-    const label = escapeXML(f.name.length > 22 ? f.name.slice(0, 21) + "…" : f.name);
+    const bold = isDone || isCurrent;
+    const lines = wrapFocusLabel(f.name, NODE_W - 6, bold);
+    const labelY = lines.length > 1 ? 12 : 16, noteY = lines.length > 1 ? 34 : 30;
     // "#N" = the Nth focus this country actually completed, in chronological order — same
     // order the color gradient above is keyed on, so the number and the color always agree.
     const rank = isDone ? completionRank.get(f.id) : null;
@@ -1036,12 +1265,12 @@ function renderFocusMapPanel(t, tag) {
       ? `#${rank + 1} · ${fmtDate(t.completedFocusDates[f.id])}`
       : (isCurrent ? `progress ${current.progress ?? "?"}` : "");
     const dateNoteSvg = hasDate
-      ? svgRankDateLabel(x + NODE_W / 2, y + 30, rank + 1, fmtDate(t.completedFocusDates[f.id]), textColor)
-      : (isCurrent ? svgText(x + NODE_W / 2, y + 30, dateNotePlain, { size: 8, color: textColor, anchor: "middle" }) : "");
+      ? svgRankDateLabel(x + NODE_W / 2, y + noteY, rank + 1, fmtDate(t.completedFocusDates[f.id]), textColor)
+      : (isCurrent ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 8, color: textColor, anchor: "middle" }) : "");
     nodes += `<g class="focusNode">
       <title>${escapeXML(f.name)} (${f.id})\nCost: ${f.cost * 7}d${dateNotePlain ? "\n" + escapeXML(dateNotePlain) : ""}</title>
       <rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${isCurrent || isDone ? 2 : 1.5}"/>
-      <text x="${x + NODE_W/2}" y="${y + 16}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${isDone||isCurrent?600:400}">${label}</text>
+      ${lines.map((line, i) => `<text x="${x + NODE_W/2}" y="${y + labelY + i * 10}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${bold ? 600 : 400}">${escapeXML(line)}</text>`).join("")}
       ${dateNoteSvg}
     </g>`;
   }
@@ -1512,7 +1741,7 @@ let focusNameIndex = null;
 function focusDisplayName(id) {
   if (!focusNameIndex) {
     focusNameIndex = {};
-    for (const tree of Object.values(window.FOCUS_TREES || {})) {
+    for (const tree of Object.values(focusTrees())) {
       for (const f of tree.focuses || []) if (f.name) focusNameIndex[f.id] = f.name;
     }
   }
@@ -2431,6 +2660,7 @@ el("folderInput").onchange = (e) => handleFiles(e.target.files);
 el("btnSaveCache").onclick = saveCache;
 el("btnLoadCache").onclick = () => el("cacheInput").click();
 el("cacheInput").onchange = (e) => { if (e.target.files[0]) loadCache(e.target.files[0]); };
+initGamePicker();
 </script>
 
 <script>window.FOCUS_TREES = /*__FOCUS_TREES__*/;</script>

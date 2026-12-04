@@ -27,7 +27,8 @@
 // Add to this list by name as more turn up; don't try to reverse-engineer a general rule.
 //
 // Re-run whenever the mod's focus files change:
-//   node extract-focus-trees.js "<mod folder>" "<base game folder>"
+//   node extract-focus-trees.js "<mod folder>" "<base game folder>" [output file]
+// (game-trees.js uses the output file to extract trees from older versions of the mod.)
 const fs = require("fs");
 const path = require("path");
 const { walkAndCapture, skipValue, TARGET_TAGS } = require("./parser.js");
@@ -292,7 +293,7 @@ function main() {
 	const modDir = process.argv[2];
 	const gameDir = process.argv[3];
 	if (!modDir || !gameDir) {
-		console.error("Usage: node extract-focus-trees.js <mod folder> <base game folder>");
+		console.error("Usage: node extract-focus-trees.js <mod folder> <base game folder> [output file]");
 		process.exit(1);
 	}
 
@@ -358,8 +359,9 @@ function main() {
 		if (!manualHits.has(id)) console.warn(`MANUAL_DISABLED_FOCUSES entry "${id}" was never found in any bundled tree — check the id is still correct.`);
 	}
 
-	fs.writeFileSync(path.join(__dirname, "focus-trees.json"), JSON.stringify(out));
-	console.log(`Wrote focus-trees.json with ${Object.keys(out).length} trees.`);
+	const outFile = process.argv[4] || path.join(__dirname, "focus-trees.json");
+	fs.writeFileSync(outFile, JSON.stringify(out));
+	console.log(`Wrote ${outFile} with ${Object.keys(out).length} trees.`);
 }
 
 main();

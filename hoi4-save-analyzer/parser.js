@@ -16,32 +16,42 @@ const TARGET_TAGS = [
 const COUNTRY_FIELD_KEYS = new Set(["focus", "politics", "technology", "production", "decision_status", "characters", "focus_tree", "units", "deployment", "intelligence_agency"]);
 const PRODUCTION_LINE_KEYS = new Set(["military_lines", "naval_lines", "ship_refit_lines", "general_lines"]);
 
-function isWhitespace(ch) {
-	return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+// The scanning loops below are where almost all parse time goes (profiled: ~80%), so they
+// compare charCodeAt() integers rather than one-character strings — same logic, much cheaper
+// per character over a 60MB+ save.
+const CH_SPACE = 32, CH_TAB = 9, CH_LF = 10, CH_CR = 13;
+const CH_QUOTE = 34, CH_EQUALS = 61, CH_OPEN = 123, CH_CLOSE = 125;
+
+function isWsCode(c) {
+	return c === CH_SPACE || c === CH_TAB || c === CH_LF || c === CH_CR;
 }
 
 // Advances past one PDS "value" starting at index i (a `{...}` block, a "quoted string",
 // or a bare token), returning the index just past it. Does not allocate substrings.
 function skipValue(text, i) {
 	const n = text.length;
-	while (i < n && isWhitespace(text.charCodeAt(i) ? text[i] : text[i])) i++;
+	while (i < n && isWsCode(text.charCodeAt(i))) i++;
 	if (i >= n) return i;
-	const ch = text[i];
-	if (ch === "{") {
+	const ch = text.charCodeAt(i);
+	if (ch === CH_OPEN) {
 		let depth = 0;
-		let inQuote = false;
+		const switchAt = i + FAST_SKIP_AFTER;
 		for (; i < n; i++) {
-			const c = text[i];
-			if (inQuote) {
-				if (c === '"') inQuote = false;
+			// Still open after FAST_SKIP_AFTER chars: it's a big block (e.g. a whole country) —
+			// finish it with indexOf jumps instead. Never mid-quote here: quotes are consumed
+			// whole within one iteration below.
+			if (i >= switchAt) return skipBlockTail(text, i, depth);
+			const c = text.charCodeAt(i);
+			if (c === CH_QUOTE) {
+				// Skip the whole quoted string: braces inside it don't count. The loop's own i++
+				// then steps past the closing quote.
+				i++;
+				while (i < n && text.charCodeAt(i) !== CH_QUOTE) i++;
+				if (i >= n) break; // unterminated quote: runs to the end, as before
 				continue;
 			}
-			if (c === '"') {
-				inQuote = true;
-				continue;
-			}
-			if (c === "{") depth++;
-			else if (c === "}") {
+			if (c === CH_OPEN) depth++;
+			else if (c === CH_CLOSE) {
 				depth--;
 				if (depth === 0) {
 					i++;
@@ -51,13 +61,69 @@ function skipValue(text, i) {
 		}
 		return i;
 	}
-	if (ch === '"') {
+	if (ch === CH_QUOTE) {
 		i++;
-		while (i < n && text[i] !== '"') i++;
+		while (i < n && text.charCodeAt(i) !== CH_QUOTE) i++;
 		return i + 1;
 	}
-	while (i < n && !isWhitespace(text[i]) && text[i] !== "{" && text[i] !== "}") i++;
+	while (i < n) {
+		const c = text.charCodeAt(i);
+		if (isWsCode(c) || c === CH_OPEN || c === CH_CLOSE) break;
+		i++;
+	}
 	return i;
+}
+
+// skipValue's char loop handles small blocks; past this many chars it hands off to
+// skipBlockTail. Small blocks must stay on the char loop: indexOf may search well past a tiny
+// block's end for the next brace/quote, which would cost more than it saves.
+const FAST_SKIP_AFTER = 4096;
+
+// Finishes skipping a `{...}` block from index i, already `depth` braces deep (i is not inside
+// a quoted string), returning the index just past its closing brace — exactly what continuing
+// skipValue's char loop would return, including the unterminated cases (end of text). Instead
+// of looking at every char, it jumps between the next `{`, `}` and `"` using indexOf (native
+// search), which is ~3-4x faster on the 50MB countries block. Each of the three positions only
+// ever moves forward, so the total searching stays linear in the block's size.
+function skipBlockTail(text, i, depth) {
+	const n = text.length;
+	let nOpen = text.indexOf("{", i);
+	let nClose = text.indexOf("}", i);
+	let nQuote = text.indexOf('"', i);
+	if (nOpen < 0) nOpen = n;
+	if (nClose < 0) nClose = n;
+	if (nQuote < 0) nQuote = n;
+	for (;;) {
+		if (nQuote < nOpen && nQuote < nClose) {
+			// A quoted string comes first: braces inside it don't count, so jump past it and
+			// re-find any brace position that fell inside it.
+			const closeQuote = text.indexOf('"', nQuote + 1);
+			if (closeQuote < 0) return n; // unterminated quote runs to the end
+			const from = closeQuote + 1;
+			if (nOpen < from) {
+				nOpen = text.indexOf("{", from);
+				if (nOpen < 0) nOpen = n;
+			}
+			if (nClose < from) {
+				nClose = text.indexOf("}", from);
+				if (nClose < 0) nClose = n;
+			}
+			nQuote = text.indexOf('"', from);
+			if (nQuote < 0) nQuote = n;
+			continue;
+		}
+		if (nOpen < nClose) {
+			depth++;
+			nOpen = text.indexOf("{", nOpen + 1);
+			if (nOpen < 0) nOpen = n;
+			continue;
+		}
+		if (nClose >= n) return n; // unterminated block runs to the end
+		depth--;
+		if (depth === 0) return nClose + 1;
+		nClose = text.indexOf("}", nClose + 1);
+		if (nClose < 0) nClose = n;
+	}
 }
 
 // Splits a body that's a flat sequence of anonymous `{...}` `{...}` ... entries (an array of
@@ -75,9 +141,9 @@ function splitAnonymousBlocks(text) {
 	const n = text.length;
 	let i = 0;
 	while (i < n) {
-		while (i < n && isWhitespace(text[i])) i++;
+		while (i < n && isWsCode(text.charCodeAt(i))) i++;
 		if (i >= n) break;
-		if (text[i] === "{") {
+		if (text.charCodeAt(i) === CH_OPEN) {
 			const start = i + 1;
 			const end = skipValue(text, i);
 			blocks.push(text.slice(start, Math.max(start, end - 1)));
@@ -103,56 +169,83 @@ function splitAnonymousBlocks(text) {
 // Everything not captured is skipped without allocation. Returns a Map<key, string[]>.
 function walkAndCapture(text, shouldCapture) {
 	const out = new Map();
+	walkEntries(text, 0, shouldCapture, out, false);
+	return out;
+}
+
+// Same as walkAndCapture on the body of the `{...}` block whose opening brace sits at openIdx,
+// but walks it in place inside `text` and finds the block's end in that same pass — instead of
+// first running skipValue over the whole block just to slice its body out, then walking it a
+// second time. Used for the top-level countries block, which is ~80% of a save (50MB+), so
+// that saved pass is most of a save's parse time. Returns { entries, end } (end = just past
+// the closing brace).
+function walkBlock(text, openIdx, shouldCapture) {
+	const out = new Map();
+	const end = walkEntries(text, openIdx + 1, shouldCapture, out, true);
+	return { entries: out, end };
+}
+
+// Shared walker. With stopAtClose=false it runs to the end of `text` (walkAndCapture). With
+// stopAtClose=true it stops just past the `}` that closes the enclosing block — tracking stray
+// anonymous `{ }` pairs at this level, which walkAndCapture flattens over (see its comment),
+// so their closing braces aren't mistaken for the block's own end.
+function walkEntries(text, i, shouldCapture, out, stopAtClose) {
 	const n = text.length;
-	let i = 0;
+	let anonDepth = 0;
 	while (i < n) {
-		while (i < n && isWhitespace(text[i])) i++;
-		if (i >= n) break;
-		if (text[i] === "}" || text[i] === "{") {
-			// Malformed/unexpected — skip one char defensively rather than looping forever.
+		let c = text.charCodeAt(i);
+		if (isWsCode(c)) {
+			i++;
+			continue;
+		}
+		if (c === CH_CLOSE || c === CH_OPEN) {
+			if (stopAtClose) {
+				if (c === CH_OPEN) anonDepth++;
+				else if (anonDepth === 0) return i + 1;
+				else anonDepth--;
+			}
+			// Otherwise malformed/unexpected (or an anonymous entry being flattened) — skip one
+			// char defensively rather than looping forever.
 			i++;
 			continue;
 		}
 		const keyStart = i;
-		while (i < n && text[i] !== "=" && !isWhitespace(text[i]) && text[i] !== "{" && text[i] !== "}") i++;
+		while (i < n) {
+			c = text.charCodeAt(i);
+			if (c === CH_EQUALS || c === CH_OPEN || c === CH_CLOSE || isWsCode(c)) break;
+			i++;
+		}
 		const key = text.slice(keyStart, i);
-		while (i < n && isWhitespace(text[i])) i++;
-		if (text[i] !== "=") {
+		while (i < n && isWsCode(text.charCodeAt(i))) i++;
+		if (text.charCodeAt(i) !== CH_EQUALS) {
 			// No '=' followed this token (e.g. a bare list entry) — nothing useful to key on, skip it.
 			if (key.length === 0) i++;
 			continue;
 		}
 		i++; // consume '='
-		while (i < n && isWhitespace(text[i])) i++;
+		while (i < n && isWsCode(text.charCodeAt(i))) i++;
 		if (key.length && shouldCapture(key)) {
-			if (text[i] === "{") {
-				const start = i + 1;
-				const end = skipValue(text, i);
-				const body = text.slice(start, Math.max(start, end - 1));
-				if (!out.has(key)) out.set(key, []);
-				out.get(key).push(body);
-				i = end;
-				continue;
+			const v = text.charCodeAt(i);
+			let start, end, val;
+			if (v === CH_OPEN || v === CH_QUOTE) {
+				// `{...}` body or "quoted string": capture the inside, without the delimiters.
+				start = i + 1;
+				end = skipValue(text, i);
+				val = text.slice(start, Math.max(start, end - 1));
+			} else {
+				start = i;
+				end = skipValue(text, i);
+				val = text.slice(start, end);
 			}
-			if (text[i] === '"') {
-				const start = i + 1;
-				const end = skipValue(text, i);
-				const val = text.slice(start, Math.max(start, end - 1));
-				if (!out.has(key)) out.set(key, []);
-				out.get(key).push(val);
-				i = end;
-				continue;
-			}
-			const start = i;
-			const end = skipValue(text, i);
-			if (!out.has(key)) out.set(key, []);
-			out.get(key).push(text.slice(start, end));
+			const arr = out.get(key);
+			if (arr) arr.push(val);
+			else out.set(key, [val]);
 			i = end;
 			continue;
 		}
 		i = skipValue(text, i);
 	}
-	return out;
+	return i;
 }
 
 function firstMatch(re, text) {
@@ -833,14 +926,9 @@ function parseSave(text, targetTags) {
 	const countriesIdx = text.indexOf("\ncountries={");
 	const countries = {};
 	if (countriesIdx !== -1) {
-		const bodyStart = countriesIdx + "\ncountries={".length;
-		const end = skipValue(text, countriesIdx + 1); // +1 to land on 'countries', skipValue handles the '=' lookup? no—
-		// skipValue expects to start at the value itself; find the '{' explicitly instead.
+		// One pass over the ~50MB countries block (see walkBlock), not two.
 		const braceIdx = text.indexOf("{", countriesIdx);
-		const valueEnd = skipValue(text, braceIdx);
-		const countriesBody = text.slice(bodyStart, Math.max(bodyStart, valueEnd - 1));
-
-		const tagEntries = walkAndCapture(countriesBody, (tag) => tags.has(tag));
+		const { entries: tagEntries } = walkBlock(text, braceIdx, (tag) => tags.has(tag));
 		for (const [tag, bodies] of tagEntries) {
 			// A tag could legitimately appear more than once across the file's lifetime in
 			// edge cases (e.g. re-tagged nations); keep the last body, matching save order.
