@@ -82,6 +82,31 @@ if (Object.keys(games).length > 1) {
 	for (const [g, names] of Object.entries(games)) console.log(`  ${g}: ${names.length} save(s), e.g. ${names.slice(0, 3).join(", ")}`);
 }
 
+const listPath = path.join(__dirname, "games", "games.json");
+const list = fs.existsSync(listPath) ? JSON.parse(fs.readFileSync(listPath, "utf8")) : [];
+const old = list.find((g) => g.id === id);
+
+// A player's name stays on a country in every save even when the AI is running it (they dropped
+// or never really loaded in), so it can't be told from the player list. Countries marked by hand
+// as AI-run ("ai": ["USA"] on the game in games.json) lose the name: no player, no IC score.
+const aiTags = (old && old.ai) || [];
+for (const s of saves) for (const tag of aiTags) if (s.playerCountries) delete s.playerCountries[tag];
+// Spotting one: by Jan 1937 a real player has made a division template of their own. The AI only
+// adds its own "Infantry 1936 B" style ones and leaves the starting divisions alone.
+{
+	const AI_TEMPLATE = / 19\d\d [A-Z]$/;
+	const first = saves[0], s37 = saves.find((s) => s.dateSortKey >= HOI4Parser.dateSortKey("1937.1.1.1"));
+	const divs = (ts) => ts.reduce((n, t) => n + (t.count || 0), 0);
+	for (const [tag, names] of Object.entries((s37 && s37.playerCountries) || {})) {
+		const a = first.countries[tag], b = s37.countries[tag];
+		if (!a || !b) continue;
+		const t0 = a.armyTemplates || [], t1 = b.armyTemplates || [];
+		const ownTemplate = t1.some((t) => !AI_TEMPLATE.test(t.name) && !t0.some((x) => x.name === t.name));
+		if (ownTemplate || divs(t1) < divs(t0) || t1.filter((t) => AI_TEMPLATE.test(t.name)).length < 3) continue;
+		console.log(`WARNING: ${tag} (${names.join(", ")}) looks AI-run: no division template of their own by ${s37.date}, starting army untouched, only AI-made templates. If so, add "ai": ["${tag}"] to this game in games/games.json and bake again.`);
+	}
+}
+
 const payload = {
 	version: 3, savedAt: new Date().toISOString(), saves,
 	advisorRoster: [...roster.advisors.entries()], equipmentRoster: [...roster.equipment.entries()],
@@ -130,9 +155,6 @@ const outDir = path.join(__dirname, "games");
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, `${id}.json.gz`), gz);
 
-const listPath = path.join(outDir, "games.json");
-const list = fs.existsSync(listPath) ? JSON.parse(fs.readFileSync(listPath, "utf8")) : [];
-const old = list.find((g) => g.id === id);
 const entry = {
 	id,
 	date: (old && old.date) || folderName.replace(/^[0-9]{4}-(?=[0-9]{2}-[0-9]{2}$)/, ""),
@@ -146,6 +168,7 @@ const entry = {
 };
 // Hand-picked tab stars and skulls (edited in games.json) survive a re-bake.
 if (old && old.marks) entry.marks = old.marks;
+if (old && old.ai) entry.ai = old.ai;
 const next = [...list.filter((g) => g.id !== id), entry].sort((a, b) => b.played - a.played);
 fs.writeFileSync(listPath, JSON.stringify(next, null, "\t") + "\n");
 console.log(`${entry.title}: ${saves.length} saves, ${entry.from} -> ${entry.to}, ${(gz.length / 1e6).toFixed(2)}MB -> games/${id}.json.gz`);

@@ -575,6 +575,16 @@ function loadCache(file) {
 let activeGameId = null;
 let bakedGames = []; // games/games.json, once loaded
 
+// The day a game was played, "28 Nov 2026" (the folder names are month-day, which reads wrong to most people).
+function gameDate(g) {
+  const md = /^(\d{2})-(\d{2})$/.exec(g.date || "");
+  if (!md || !g.played) return g.date || "";
+  // "28 Nov 2026": month spelled out, so nobody misreads it whichever way round they write dates.
+  return `${+md[2]} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+md[1] - 1]} ${new Date(g.played).getFullYear()}`;
+}
+// A game's name: its own name if it has one, otherwise the day it was played.
+const gameTitle = (g) => (g.title && g.title !== g.date ? g.title : gameDate(g));
+
 function setActiveGame(id) {
   activeGameId = id;
   for (const b of el("gamePicker").querySelectorAll("button")) b.classList.toggle("active", b.dataset.game === id);
@@ -649,8 +659,8 @@ async function initGamePicker() {
     const btn = document.createElement("button");
     btn.dataset.game = g.id;
     // Named games keep their date (the day it was played) next to the save count.
-    const date = g.date && g.date !== g.title ? `${escapeXML(g.date)} · ` : "";
-    btn.innerHTML = `${escapeXML(g.title)}<small>${date}${g.saves} saves</small>`;
+    const date = gameTitle(g) !== gameDate(g) ? `${escapeXML(gameDate(g))} · ` : "";
+    btn.innerHTML = `${escapeXML(gameTitle(g))}<small>${date}${g.saves} saves</small>`;
     btn.onclick = () => loadGame(g);
     wrap.appendChild(btn);
   }
@@ -665,7 +675,7 @@ async function loadGame(g) {
   setActiveGame(g.id);
   el("progressWrap").style.display = "block";
   el("progressFill").style.width = "0%";
-  el("progressLabel").textContent = `Loading ${g.title}...`;
+  el("progressLabel").textContent = `Loading ${gameTitle(g)}...`;
   try {
     const res = await fetch(`games/${g.id}.json.gz?v=${g.bakedAt}`);
     if (!res.ok) throw new Error(`server said ${res.status}`);
@@ -687,7 +697,7 @@ async function loadGame(g) {
     console.error("Could not load game", g.id, err);
     setActiveGame(null);
     el("progressFill").style.width = "0%";
-    el("progressLabel").textContent = `Could not load ${g.title}: ${err.message}`;
+    el("progressLabel").textContent = `Could not load ${gameTitle(g)}: ${err.message}`;
   }
 }
 
@@ -734,8 +744,8 @@ function renderBestGame() {
     const b = document.createElement("button");
     const here = g.id === activeGameId;
     b.className = here ? "here" : "";
-    b.textContent = g.title;
-    b.title = here ? "This is the game you're looking at" : `Open ${g.title} on ${icTagName(selectedTag)}`;
+    b.textContent = gameTitle(g);
+    b.title = here ? "This is the game you're looking at" : `Open ${gameTitle(g)} on ${icTagName(selectedTag)}`;
     if (!here) b.onclick = () => loadGame(g);
     box.appendChild(b);
   }
@@ -1477,6 +1487,8 @@ function advisorDisplayName(characterId) {
   if (!info) return `#${characterId}`;
   // Randomly generated advisors share a generic idea token (generic_army_chief_...); their own name is the real one.
   if (/^generic_/.test(info.ideaToken || "") && info.name) return info.name;
+  // A general promoted to advisor mid-game has no advisor id of its own; the save writes "type: 73, id: 1403high_command".
+  if (/^type:\s*\d+/.test(info.ideaToken || "") && info.name) return `${resolveCharacterName(info.name)} (promoted general)`;
   return resolveCharacterName(info.ideaToken || info.name);
 }
 
