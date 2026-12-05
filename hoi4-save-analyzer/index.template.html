@@ -117,6 +117,15 @@
   .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
   .panel .sub { color: var(--muted); font-size: 12px; margin: -6px 0 10px; }
   .rowSubNote { color: var(--muted); font-size: 11px; }
+  .withPic { display: flex; align-items: center; gap: 8px; }
+  .advisorPic { width: 42px; height: 44px; flex: none; border-radius: 3px; display: block; }
+  .picStack { position: relative; flex: none; }
+  .traitPic { position: absolute; right: 5.3px; bottom: 6.7px; width: 18.2px; height: 18.2px; }
+  .techSlot { width: 92px; height: 38px; flex: none; display: flex; align-items: center; justify-content: center; }
+  .techPic { max-width: 92px; max-height: 38px; width: auto; height: auto; }
+  .mioPic { width: 56px; height: 56px; flex: none; }
+  .mioOrg summary::before { content: "▸"; color: var(--text); font-size: 18px; width: 14px; flex: none; }
+  .mioOrg[open] summary::before { content: "▾"; }
   .replacedNote { color: var(--bad); opacity: .75; font-size: 11px; }
 
   .scroll { max-height: 340px; overflow-y: auto; }
@@ -199,10 +208,14 @@
   }
   .doctrineTrackName { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-bottom: 6px; }
   .doctrineTrackSub { font-size: 13px; font-weight: 600; }
+  .doctrineGrandBox.withPic { justify-content: center; }
+  .doctrineGrandPic { width: 48px; height: 48px; }
+  .doctrineSubPic { width: 44px; height: 44px; display: block; margin: 0 auto 4px; }
   .doctrineTrackSub.empty { font-weight: normal; color: var(--muted); font-style: italic; }
 
   .mioOrg { border-bottom: 1px solid var(--border); padding: 6px 0; }
-  .mioOrg summary { cursor: pointer; display: flex; flex-direction: column; gap: 2px; user-select: none; }
+  .mioOrg summary { cursor: pointer; display: flex; align-items: center; gap: 8px; user-select: none; }
+  .mioOrgText { display: flex; flex-direction: column; gap: 2px; }
   .mioOrgName { font-size: 13px; font-weight: 600; }
   .mioOrgMeta { font-size: 11.5px; color: var(--muted); }
 </style>
@@ -569,7 +582,42 @@ function setActiveGame(id) {
 
 // Shows the list of baked games. Only works when the page comes from a website: opened straight
 // from disk the browser blocks reading games/, so the list just stays hidden.
+let focusIconSet = new Set();
+let advisorIcons = {}, techIcons = {}, mioIcons = {}, lawIcons = {}, traitIcons = {}, doctrineIcons = {}; // key -> GFX name of icons/<kind>/<GFX>.webp
+async function loadIconIndex(kind) {
+  try {
+    const res = await fetch(`icons/${kind}/index.json`, { cache: "no-cache" });
+    if (res.ok) return await res.json();
+  } catch (err) { /* opened from disk, or no icons yet: text only */ }
+  return null;
+}
+async function loadFocusIcons() {
+  const [focus, advisor, tech, mio, law, trait, doctrine] = await Promise.all(["focus", "advisor", "tech", "mio", "law", "trait", "doctrine"].map(loadIconIndex));
+  focusIconSet = new Set(focus || []);
+  advisorIcons = advisor || {};
+  techIcons = tech || {};
+  mioIcons = mio || {};
+  lawIcons = law || {};
+  traitIcons = trait || {};
+  doctrineIcons = doctrine || {};
+}
+// <img> for a picture, or "" when there isn't one.
+function iconImg(kind, gfx, cls, faded) {
+  if (!gfx) return "";
+  return `<img class="${cls}" src="icons/${kind}/${encodeURIComponent(gfx)}.webp" alt="" loading="lazy"${faded ? ' style="filter:grayscale(1);opacity:.55"' : ""}>`;
+}
+function advisorPic(characterId) {
+  const info = advisorRoster.get(characterId);
+  // No portrait (no art in the game files, or a random generic advisor): an empty card, so the trait icon still shows.
+  const pic = info ? iconImg("advisor", advisorIcons[info.name] || (Object.keys(advisorIcons).length ? "blank" : null), "advisorPic") : "";
+  if (!pic) return "";
+  const trait = info.traits && info.traits[0];
+  const corner = trait ? iconImg("trait", traitIcons[trait], "traitPic") : "";
+  return corner ? `<span class="picStack">${pic}${corner}</span>` : pic;
+}
+
 async function initGamePicker() {
+  await loadFocusIcons();
   let games;
   try {
     const res = await fetch("games/games.json", { cache: "no-cache" });
@@ -776,7 +824,22 @@ function computeExportScale(treeWidth) {
 // standalone SVG markup string onto a canvas at the given target size and triggers a
 // download. Pulled out so the poster export (which stitches several sections plus the
 // focus tree into ONE combined SVG) can reuse exactly this pipeline rather than duplicating it.
-function svgMarkupToPNG(svgMarkup, width, height, filename) {
+// An SVG drawn into a canvas can't load outside files, so the focus icons are put inside the
+// markup (as data URLs) before exporting. Each icon is fetched once, however often it's used.
+async function inlineSvgImages(svgMarkup) {
+  const hrefs = [...new Set([...svgMarkup.matchAll(/href="(icons[/][^"]+)"/g)].map((m) => m[1]))];
+  const data = new Map();
+  await Promise.all(hrefs.map(async (h) => {
+    try {
+      const blob = new Blob([await (await fetch(h)).arrayBuffer()], { type: "image/webp" }); // some servers send the wrong type
+      data.set(h, await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); }));
+    } catch (err) { /* leave that icon out of the picture */ }
+  }));
+  return svgMarkup.replace(/href="(icons[/][^"]+)"/g, (m, h) => (data.has(h) ? `href="${data.get(h)}"` : m));
+}
+
+async function svgMarkupToPNG(svgMarkup, width, height, filename) {
+  svgMarkup = await inlineSvgImages(svgMarkup);
   // A standalone SVG (parsed outside this document, via an <img>/Canvas) needs its own xmlns
   // declared explicitly — the live in-page <svg> works without it only because the browser
   // already knows it's SVG from the surrounding HTML context.
@@ -1308,7 +1371,9 @@ function renderFocusMapPanel(t, tag) {
 
   // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
   // to be half a box (plus gap) wide. Same shapes as in-game, just narrower.
-  const COL_W = 46, ROW_H = 64, NODE_W = 82, NODE_H = 40;
+  const ICON_H = focuses.some((f) => focusIconSet.has(f.icon)) ? 46 : 0;
+  const OVERLAP = ICON_H ? 6 : 0; // name box sits over the bottom of the icon
+  const COL_W = 46, NODE_W = 82, NODE_H = ICON_H ? 32 : 40, ROW_H = NODE_H + (ICON_H ? 8 : 24) + ICON_H - OVERLAP;
   const cols = focusColumns(focuses);
   const maxCol = Math.max(...cols.values());
   const minY = Math.min(...focuses.map(f => f.absY));
@@ -1316,7 +1381,7 @@ function renderFocusMapPanel(t, tag) {
   const px = (id) => cols.get(id) * COL_W + 20;
   const py = (y) => (y - minY) * ROW_H + 20;
   const width = maxCol * COL_W + 20 + NODE_W + 20;
-  const height = py(maxY) + NODE_H + 20;
+  const height = py(maxY) + ICON_H - OVERLAP + NODE_H + 20;
 
   let edges = "";
   for (const f of focuses) {
@@ -1324,8 +1389,8 @@ function renderFocusMapPanel(t, tag) {
       for (const reqId of group) {
         const req = byId.get(reqId);
         if (!req) continue;
-        const x1 = px(req.id) + NODE_W / 2, y1 = py(req.absY) + NODE_H;
-        const x2 = px(f.id) + NODE_W / 2, y2 = py(f.absY);
+        const x1 = px(req.id) + NODE_W / 2, y1 = py(req.absY) + ICON_H - OVERLAP + NODE_H;
+        const x2 = px(f.id) + NODE_W / 2, y2 = py(f.absY) + ICON_H - OVERLAP;
         const midY = (y1 + y2) / 2;
         const done = completed.has(f.id);
         edges += `<path d="M${x1},${y1} C${x1},${midY} ${x2},${midY} ${x2},${y2}" fill="none" stroke="${done ? '#3d6b4a' : '#39404f'}" stroke-width="1.5"/>`;
@@ -1335,7 +1400,7 @@ function renderFocusMapPanel(t, tag) {
 
   let nodes = "";
   for (const f of focuses) {
-    const x = px(f.id), y = py(f.absY);
+    const x = px(f.id), iconTop = py(f.absY), y = iconTop + ICON_H - OVERLAP;
     const isDone = completed.has(f.id);
     const isCurrent = current && current.id === f.id;
     let fill = "#2a2f3a", stroke = "#454d5e", textColor = "#9098ab";
@@ -1349,7 +1414,8 @@ function renderFocusMapPanel(t, tag) {
     if (isCurrent) { fill = "#4a3416"; stroke = "#ffb454"; textColor = "#ffd699"; }
     const bold = isDone || isCurrent;
     const lines = wrapFocusLabel(f.name, NODE_W - 6, bold);
-    const labelY = lines.length > 1 ? 12 : 16, noteY = lines.length > 1 ? 34 : 30;
+    const labelY = ICON_H ? (lines.length > 1 ? 10 : 13) : (lines.length > 1 ? 12 : 16);
+    const noteY = ICON_H ? (lines.length > 1 ? 28 : 25) : (lines.length > 1 ? 34 : 30);
     // "#N" = the Nth focus this country actually completed, in chronological order — same
     // order the color gradient above is keyed on, so the number and the color always agree.
     const rank = isDone && !isAuto ? completionRank.get(f.id) : null;
@@ -1364,14 +1430,25 @@ function renderFocusMapPanel(t, tag) {
       : (isCurrent ? `progress ${current.progress ?? "?"}` : "");
     const dateNoteSvg = isAuto
       ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 7, color: textColor, anchor: "middle" })
+      : hasDate && ICON_H
+      ? svgText(x + NODE_W / 2, y + noteY, fmtDate(t.completedFocusDates[f.id]), { size: 7, color: textColor, anchor: "middle" })
       : hasDate
       ? svgRankDateLabel(x + NODE_W / 2, y + noteY, rank + 1, fmtDate(t.completedFocusDates[f.id]), textColor)
       : (isCurrent ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 8, color: textColor, anchor: "middle" }) : "");
+    // Not-yet-taken focuses get a faded, grey icon so the taken path still stands out.
+    const icon = ICON_H && focusIconSet.has(f.icon)
+      ? `<image href="icons/focus/${encodeURIComponent(f.icon)}.webp" x="${x + NODE_W / 2 - 27}" y="${iconTop}" width="54" height="${ICON_H + 4}" preserveAspectRatio="xMidYMax meet"${isDone || isCurrent ? "" : ' style="filter:grayscale(1)" opacity="0.55"'}/>`
+      : "";
+    const rankOnIcon = ICON_H && rank != null
+      ? `<text x="${x + NODE_W / 2}" y="${y - 3}" text-anchor="middle" font-size="17" font-weight="800" fill="${textColor}" stroke="#0b0d11" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">#${rank + 1}</text>`
+      : "";
     nodes += `<g class="focusNode">
+      ${icon}
       <title>${escapeXML(f.name)} (${f.id})\nCost: ${f.cost * 7}d${dateNotePlain ? "\n" + escapeXML(dateNotePlain) : ""}${isAuto ? "\n" + escapeXML(autoIds.get(f.id)) : ""}</title>
       <rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${isCurrent || isDone ? 2 : 1.5}"/>
       ${lines.map((line, i) => `<text x="${x + NODE_W/2}" y="${y + labelY + i * 10}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${bold ? 600 : 400}">${escapeXML(line)}</text>`).join("")}
       ${dateNoteSvg}
+      ${rankOnIcon}
     </g>`;
   }
 
@@ -1439,7 +1516,10 @@ function resolveIdeaLabel(id) {
 
 function advisorDisplayName(characterId) {
   const info = advisorRoster.get(characterId);
-  return info ? resolveCharacterName(info.ideaToken || info.name) : `#${characterId}`;
+  if (!info) return `#${characterId}`;
+  // Randomly generated advisors share a generic idea token (generic_army_chief_...); their own name is the real one.
+  if (/^generic_/.test(info.ideaToken || "") && info.name) return info.name;
+  return resolveCharacterName(info.ideaToken || info.name);
 }
 
 // The advisor's own flavor tagline (e.g. "Screens (Expert)", "Silent Workhorse") — a separate
@@ -1647,6 +1727,7 @@ function buildAdvisorLawRows(t) {
       sinceDate: known ? e.date : null,
       slot: prettifyToken(e.slot),
       name: advisorDisplayName(e.characterId),
+      characterId: e.characterId,
       tagline: advisorTagline(e.characterId),
       replacedWith,
       cost: `${info?.cost ?? "?"} PP`,
@@ -1674,6 +1755,7 @@ function buildAdvisorLawRows(t) {
       sinceDate: e.date,
       slot: info.category,
       name: info.name,
+      lawId: e.label,
       tagline: null,
       replacedWith: removedInCategory ? resolveIdeaLabel(removedInCategory.label).name : null,
       cost: info.cost != null ? `${info.cost} PP` : "?",
@@ -1698,7 +1780,9 @@ function renderPoliticalPowerPanel(t) {
       const sinceLabel = r.sinceDate ? fmtDate(r.sinceDate) : `<span style="color:var(--muted)">before tracking</span>`;
       const taglineNote = r.tagline ? `<div class="rowSubNote">${escapeXML(r.tagline)}</div>` : "";
       const replacedNote = r.replacedWith ? `<div class="replacedNote">replaced ${escapeXML(r.replacedWith)}</div>` : "";
-      html += `<tr><td>${sinceLabel}</td><td>${escapeXML(r.slot)}</td><td>${escapeXML(r.name)}${taglineNote}${replacedNote}</td><td>${escapeXML(r.cost)}</td></tr>`;
+      const pic = r.characterId != null ? advisorPic(r.characterId) : r.lawId ? iconImg("law", lawIcons[r.lawId], "advisorPic") : "";
+      const nameCell = `${escapeXML(r.name)}${taglineNote}${replacedNote}`;
+      html += `<tr><td>${sinceLabel}</td><td>${escapeXML(r.slot)}</td><td>${pic ? `<div class="withPic">${pic}<div>${nameCell}</div></div>` : nameCell}</td><td>${escapeXML(r.cost)}</td></tr>`;
     }
     html += `</tbody></table>`;
   }
@@ -1830,7 +1914,9 @@ function techDisplayName(id) {
 function techCell(id, extraSub) {
   const category = resolveTechCategory(id);
   const sub = [category && escapeXML(category), extraSub].filter(Boolean).join(" · ");
-  return `<div class="tname" title="${escapeXML(id)}">${escapeXML(techDisplayName(id))}</div>${sub ? `<div class="tsub">${sub}</div>` : ""}`;
+  const text = `<div class="tname" title="${escapeXML(id)}">${escapeXML(techDisplayName(id))}</div>${sub ? `<div class="tsub">${sub}</div>` : ""}`;
+  const pic = iconImg("tech", techIcons[id], "techPic");
+  return pic ? `<div class="withPic"><span class="techSlot">${pic}</span><div>${text}</div></div>` : text;
 }
 
 // A design team assigned to a tech's category can grant it a speed bonus — the in-game "boost"
@@ -2571,7 +2657,8 @@ function renderDoctrinePanel(t) {
   const folder = activeDoctrineFolder;
   const grandId = grand.find((id) => D.grandDoctrines[id] && D.grandDoctrines[id].folder === folder);
   const grandName = grandId ? D.grandDoctrines[grandId].name : null;
-  html += `<div class="doctrineGrandBox">${grandName ? escapeXML(grandName) : `<span style="color:var(--muted)">No Grand Doctrine assigned</span>`}</div>`;
+  const grandPic = grandId ? iconImg("doctrine", doctrineIcons[grandId], "doctrineGrandPic") : "";
+  html += `<div class="doctrineGrandBox${grandPic ? " withPic" : ""}">${grandPic}${grandName ? `<span>${escapeXML(grandName)}</span>` : `<span style="color:var(--muted)">No Grand Doctrine assigned</span>`}</div>`;
 
   const folderTracks = Object.entries(D.tracks)
     .filter(([, meta]) => meta.folder === folder)
@@ -2590,6 +2677,7 @@ function renderDoctrinePanel(t) {
     const chosenName = chosenId && D.subdoctrines[chosenId] ? D.subdoctrines[chosenId].name : null;
     html += `<div class="doctrineTrack">
       <div class="doctrineTrackName">${escapeXML(meta.name)}</div>
+      ${chosenId ? iconImg("doctrine", doctrineIcons[chosenId], "doctrineSubPic") : ""}
       <div class="doctrineTrackSub${chosenName ? "" : " empty"}">${chosenName ? escapeXML(chosenName) : "Not yet chosen"}</div>
     </div>`;
   }
@@ -2684,7 +2772,9 @@ function renderMIOTree(org, t) {
   const unlockRank = new Map(rankOrder.map((id, i) => [id, i]));
   const maxRank = Math.max(0, rankOrder.length - 1);
 
-  const COL_W = 98, ROW_H = 48, NODE_W = 90, NODE_H = 34;
+  const iconOf = (n) => mioIcons[`${org.id}|${n.id}`];
+  const ICON_H = nodes.some(iconOf) ? 48 : 0, OVERLAP = ICON_H ? 6 : 0;
+  const COL_W = ICON_H ? 110 : 98, NODE_W = ICON_H ? 100 : 90, NODE_H = 34, ROW_H = NODE_H + 12 + ICON_H - OVERLAP;
   const minX = Math.min(...nodes.map((n) => n.x));
   const minY = Math.min(...nodes.map((n) => n.y));
   const maxX = Math.max(...nodes.map((n) => n.x));
@@ -2692,15 +2782,16 @@ function renderMIOTree(org, t) {
   const px = (x) => (x - minX) * COL_W + 14;
   const py = (y) => (y - minY) * ROW_H + 14;
   const width = px(maxX) + NODE_W + 14;
-  const height = py(maxY) + NODE_H + 14;
+  const height = py(maxY) + ICON_H - OVERLAP + NODE_H + 14;
+  const boxTop = (y) => py(y) + ICON_H - OVERLAP;
 
   let edges = "";
   for (const n of nodes) {
     for (const parentId of n.parents || []) {
       const p = byId.get(parentId);
       if (!p) continue;
-      const x1 = px(p.x) + NODE_W / 2, y1 = py(p.y) + NODE_H;
-      const x2 = px(n.x) + NODE_W / 2, y2 = py(n.y);
+      const x1 = px(p.x) + NODE_W / 2, y1 = boxTop(p.y) + NODE_H;
+      const x2 = px(n.x) + NODE_W / 2, y2 = boxTop(n.y);
       const midY = (y1 + y2) / 2;
       const bothUnlocked = unlocked.has(n.id) && unlocked.has(parentId);
       edges += `<path d="M${x1},${y1} C${x1},${midY} ${x2},${midY} ${x2},${y2}" fill="none" stroke="${bothUnlocked ? "#3d6b4a" : "#39404f"}" stroke-width="1.5"/>`;
@@ -2709,8 +2800,12 @@ function renderMIOTree(org, t) {
 
   let boxes = "";
   for (const n of nodes) {
-    const x = px(n.x), y = py(n.y);
+    const x = px(n.x), y = boxTop(n.y);
     const isUnlocked = unlocked.has(n.id);
+    const gfx = ICON_H && iconOf(n);
+    const icon = gfx
+      ? `<image href="icons/mio/${encodeURIComponent(gfx)}.webp" x="${x + NODE_W / 2 - ICON_H / 2}" y="${py(n.y)}" width="${ICON_H}" height="${ICON_H}"${isUnlocked ? "" : ' style="filter:grayscale(1)" opacity="0.55"'}/>`
+      : "";
     const date = unlockDate.get(n.id);
     const rank = unlockRank.get(n.id);
     let fill = "#2a2f3a", stroke = "#454d5e", textColor = "#9098ab";
@@ -2732,6 +2827,7 @@ function renderMIOTree(org, t) {
       : svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 7.5, color: textColor, anchor: "middle" });
     const titleDate = date ? `\nUnlocked ${fmtDate(date)} (#${rank + 1} of ${rankOrder.length})` : (isUnlocked ? `\nUnlocked before this dataset started (#${rank + 1} of ${rankOrder.length})` : "\nNot yet unlocked");
     boxes += `<g>
+      ${icon}
       <title>${escapeXML(n.name + titleDate)}</title>
       <rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${isUnlocked ? 2 : 1.5}"/>
       ${lines.map((line, i) => `<text x="${x + NODE_W / 2}" y="${y + labelY + i * 9}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${isUnlocked ? 600 : 400}">${escapeXML(line)}</text>`).join("")}
@@ -2739,7 +2835,7 @@ function renderMIOTree(org, t) {
     </g>`;
   }
 
-  return `<div style="overflow:auto; max-height:260px; border:1px solid var(--border); border-radius:6px; margin-top:6px;">
+  return `<div style="overflow:auto; max-height:640px; border:1px solid var(--border); border-radius:6px; margin-top:6px;">
     <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="background:#14171c">${edges}${boxes}</svg>
   </div>`;
 }
@@ -2755,7 +2851,7 @@ function renderMIOPanel(t) {
   html += renderMIOEvents(t.mioEvents || []);
 
   const orgInfo = mioTraits().orgs;
-  html += `<div class="scroll">`;
+  html += `<div class="scroll" style="max-height:none;">`; // companies start folded; an open tree gets the room it needs
   for (const org of [...mios].sort((a, b) => b.size - a.size)) {
     const policyLabel = org.policy ? escapeXML(mioPolicyName(org.policy)) : `<span style="color:var(--muted)">None chosen</span>`;
     const info = orgInfo && orgInfo[org.id];
@@ -2767,9 +2863,12 @@ function renderMIOPanel(t) {
     const upgradeCount = (org.traits || []).length;
     html += `<details class="mioOrg">
       <summary>
+        ${iconImg("mio", mioIcons[org.id], "mioPic")}
+        <span class="mioOrgText">
         <span class="mioOrgName">${escapeXML(orgName)}</span>
         ${baseTypeNote}
         <span class="mioOrgMeta">Level ${org.size} · ${org.funds.toFixed(1)} funds · ${policyLabel} · ${upgradeCount} upgrade${upgradeCount === 1 ? "" : "s"}</span>
+        </span>
       </summary>
       ${renderMIOTree(org, t)}
     </details>`;
