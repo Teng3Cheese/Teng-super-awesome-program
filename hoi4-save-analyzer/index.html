@@ -583,6 +583,8 @@ function setActiveGame(id) {
 // Shows the list of baked games. Only works when the page comes from a website: opened straight
 // from disk the browser blocks reading games/, so the list just stays hidden.
 let focusIconSet = new Set();
+let focusLatest = {}; // focus id -> newer picture than its game had (icons/focus/latest.json)
+const focusIconOf = (f) => focusLatest[f.id] || f.icon;
 let advisorIcons = {}, techIcons = {}, mioIcons = {}, lawIcons = {}, traitIcons = {}, doctrineIcons = {}; // key -> GFX name of icons/<kind>/<GFX>.webp
 async function loadIconIndex(kind) {
   try {
@@ -594,6 +596,10 @@ async function loadIconIndex(kind) {
 async function loadFocusIcons() {
   const [focus, advisor, tech, mio, law, trait, doctrine] = await Promise.all(["focus", "advisor", "tech", "mio", "law", "trait", "doctrine"].map(loadIconIndex));
   focusIconSet = new Set(focus || []);
+  try {
+    const res = await fetch("icons/focus/latest.json", { cache: "no-cache" });
+    if (res.ok) focusLatest = await res.json();
+  } catch (err) { /* keep each game's own pictures */ }
   advisorIcons = advisor || {};
   techIcons = tech || {};
   mioIcons = mio || {};
@@ -606,14 +612,23 @@ function iconImg(kind, gfx, cls, faded) {
   if (!gfx) return "";
   return `<img class="${cls}" src="icons/${kind}/${encodeURIComponent(gfx)}.webp" alt="" loading="lazy"${faded ? ' style="filter:grayscale(1);opacity:.55"' : ""}>`;
 }
-function advisorPic(characterId) {
+// The pictures for one advisor: { portrait, trait } as icons/... paths, or null if there are no pictures at all.
+// No portrait (no art in the game files, or a random generic advisor): an empty card, so the trait icon still shows.
+function advisorPicFiles(characterId) {
   const info = advisorRoster.get(characterId);
-  // No portrait (no art in the game files, or a random generic advisor): an empty card, so the trait icon still shows.
-  const pic = info ? iconImg("advisor", advisorIcons[info.name] || (Object.keys(advisorIcons).length ? "blank" : null), "advisorPic") : "";
-  if (!pic) return "";
-  const trait = info.traits && info.traits[0];
-  const corner = trait ? iconImg("trait", traitIcons[trait], "traitPic") : "";
-  return corner ? `<span class="picStack">${pic}${corner}</span>` : pic;
+  if (!info || !Object.keys(advisorIcons).length) return null;
+  const gfx = advisorIcons[info.name] || "blank";
+  const trait = info.traits && info.traits[0] && traitIcons[info.traits[0]];
+  return {
+    portrait: `icons/advisor/${encodeURIComponent(gfx)}.webp`,
+    trait: trait ? `icons/trait/${encodeURIComponent(trait)}.webp` : null,
+  };
+}
+function advisorPic(characterId) {
+  const files = advisorPicFiles(characterId);
+  if (!files) return "";
+  const pic = `<img class="advisorPic" src="${files.portrait}" alt="" loading="lazy">`;
+  return files.trait ? `<span class="picStack">${pic}<img class="traitPic" src="${files.trait}" alt="" loading="lazy"></span>` : pic;
 }
 
 async function initGamePicker() {
@@ -838,12 +853,17 @@ async function inlineSvgImages(svgMarkup) {
   return svgMarkup.replace(/href="(icons[/][^"]+)"/g, (m, h) => (data.has(h) ? `href="${data.get(h)}"` : m));
 }
 
+const PAGE_FONT = "-apple-system, Segoe UI, Roboto, Arial, sans-serif"; // same as the page's body font
+
 async function svgMarkupToPNG(svgMarkup, width, height, filename) {
   svgMarkup = await inlineSvgImages(svgMarkup);
   // A standalone SVG (parsed outside this document, via an <img>/Canvas) needs its own xmlns
   // declared explicitly — the live in-page <svg> works without it only because the browser
   // already knows it's SVG from the surrounding HTML context.
   if (!/xmlns=/.test(svgMarkup)) svgMarkup = svgMarkup.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ');
+  // Drawn on its own, the picture doesn't get the page's font and falls back to a serif one (which is
+  // also wider, so names spill out of their boxes): give it the page's font explicitly.
+  if (!/^<svg[^>]*font-family=/.test(svgMarkup)) svgMarkup = svgMarkup.replace("<svg ", `<svg font-family="${PAGE_FONT}" `);
   const svgBlob = new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" });
   const svgUrl = URL.createObjectURL(svgBlob);
 
@@ -1004,47 +1024,21 @@ function svgCardBg(x, y, w, h) {
   return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#1b1f27" stroke="#2e3543" stroke-width="1.5"/>`;
 }
 
-// Renders one "card" (title + a list of lines, each optionally wrapped) and reports the
-// height it actually used, so the caller can lay out a grid of cards with uneven content
-// without overlapping or leaving awkward gaps.
-function buildCardSVG(x, y, w, title, lines) {
-  const PADDING = 20, TITLE_H = 34, LINE_H = 24;
-  const wrapped = [];
-  for (const line of lines) {
-    const size = line.size || 15;
-    for (const sub of wrapSvgText(line.text, w - PADDING * 2, size)) {
-      wrapped.push({ text: sub, size, color: line.color });
-    }
-  }
-  const bodyLines = wrapped.length || 1;
-  const h = PADDING * 2 + TITLE_H + bodyLines * LINE_H;
-  let svg = svgCardBg(x, y, w, h);
-  svg += svgText(x + PADDING, y + PADDING + 20, title, { size: 19, weight: 700, color: "#5fb0ff" });
-  let ly = y + PADDING + TITLE_H + 16;
-  if (!wrapped.length) {
-    svg += svgText(x + PADDING, ly, "No data", { size: 14, color: "#9098ab" });
-  } else {
-    for (const line of wrapped) {
-      svg += svgText(x + PADDING, ly, line.text, { size: line.size, color: line.color || "#e6e9ef" });
-      ly += LINE_H;
-    }
-  }
-  return { svg, height: h };
-}
-
 // A proper Since/Slot/Name/Cost table in SVG, fed the exact same row data (buildAdvisorLawRows)
 // as the live Political Power table — replaces the poster's old plain "date — label" line list,
 // so the poster shows the same replaced-X / tagline detail the live app has, not a stripped-
 // down summary of it.
 function buildPPTableCardSVG(x, y, w, title, rows) {
   const PADDING = 20, TITLE_H = 34, HEADER_ROW_H = 20, ROW_MAIN_H = 20, SUBLINE_H = 13;
+  const PIC_W = 42, PIC_H = 44, PIC_GAP = 10; // same size as the live table
   const colSince = x + PADDING;
-  const colSlot = colSince + 76;
-  const colName = colSlot + 120;
+  const colSlot = colSince + 96;
+  const colPic = colSlot + 150;
+  const colName = colPic + PIC_W + PIC_GAP;
   const colCostRight = x + w - PADDING;
   const nameMaxWidth = Math.max(80, colCostRight - colName - 10);
 
-  const ROW_LIMIT = 26;
+  const ROW_LIMIT = 40;
   const shown = rows.slice(0, ROW_LIMIT);
   const hiddenCount = rows.length - shown.length;
 
@@ -1054,6 +1048,14 @@ function buildPPTableCardSVG(x, y, w, title, rows) {
   for (const r of shown) {
     const sinceText = r.sinceDate ? fmtDate(r.sinceDate) : "before tracking";
     let rowSvg = `<g>`;
+    // Picture first, its top lined up with the row's text.
+    const top = ly - 15;
+    const files = r.characterId != null ? advisorPicFiles(r.characterId)
+      : r.lawId && lawIcons[r.lawId] ? { portrait: `icons/law/${encodeURIComponent(lawIcons[r.lawId])}.webp` } : null;
+    if (files) {
+      rowSvg += `<image href="${files.portrait}" x="${colPic}" y="${top}" width="${PIC_W}" height="${PIC_H}"/>`;
+      if (files.trait) rowSvg += `<image href="${files.trait}" x="${colPic + PIC_W - 5.3 - 18.2}" y="${top + PIC_H - 6.7 - 18.2}" width="18.2" height="18.2"/>`;
+    }
     rowSvg += svgText(colSince, ly, sinceText, { size: 11, color: "#9098ab" });
     rowSvg += svgText(colSlot, ly, r.slot, { size: 11, color: "#9098ab" });
     rowSvg += svgText(colName, ly, r.name, { size: 13 });
@@ -1072,7 +1074,7 @@ function buildPPTableCardSVG(x, y, w, title, rows) {
     }
     rowSvg += `</g>`;
     body += rowSvg;
-    ly += ROW_MAIN_H + subLineCount * SUBLINE_H + 4;
+    ly += Math.max(ROW_MAIN_H + subLineCount * SUBLINE_H + 4, PIC_H + 6);
   }
   if (!shown.length) {
     body += svgText(colSince, ly, "No data", { size: 13, color: "#9098ab" });
@@ -1093,19 +1095,9 @@ function buildPPTableCardSVG(x, y, w, title, rows) {
   return { svg, height: h };
 }
 
-// Stitches several sections (header, PP buy table, army composition, civ cap) plus the
-// EXISTING focus-tree SVG content into one tall combined SVG, then reuses the exact same
-// svgMarkupToPNG pipeline as the standalone focus-tree export.
-// Formats one army template as a {title, composition} pair for a card: name+count as the
-// bold line, full combat/support breakdown as a wrapped sub-line underneath — reused for
-// both the current roster and the war-entry snapshot so they read identically.
-function formatTemplateCardLines(tpl) {
-  const comp = [formatComposition(tpl.combat), formatComposition(tpl.regimentalSupport), formatComposition(tpl.support)].filter(Boolean).join(" · ");
-  return [
-    { text: `${tpl.name} — ${tpl.count} divisions`, size: 15 },
-    { text: comp || "No composition data", size: 13, color: "#9098ab" },
-  ];
-}
+// Stitches the header, the advisor & law table and the EXISTING focus-tree SVG content into one
+// tall combined SVG, then reuses the exact same svgMarkupToPNG pipeline as the standalone
+// focus-tree export.
 
 function exportCountryPosterPNG(tag) {
   const t = timelines.countries[tag];
@@ -1116,10 +1108,8 @@ function exportCountryPosterPNG(tag) {
   const treeHeight = Number(focusMapSvg.getAttribute("height"));
   const treeInner = focusMapSvg.innerHTML;
 
-  const GRID_WIDTH = 1760; // fixed content width for the stat-card grid — independent of the
-  // focus tree's own width, which can run into the thousands of pixels; stretching cards to
-  // match that would just leave them mostly-empty, not more useful.
-  const WIDTH = Math.max(GRID_WIDTH + 48, treeWidth);
+  const PP_CARD_W = 900; // the advisor & law table stays readable-width, however wide the tree is
+  const WIDTH = Math.max(PP_CARD_W + 48, treeWidth);
   const PAD = 24;
   const players = getPlayersForTag(tag);
   const colorRgb = (window.COUNTRY_COLORS || {})[tag];
@@ -1157,48 +1147,16 @@ function exportCountryPosterPNG(tag) {
   }
   const civPlateau = buildCivFactoryPlateau(t, tag);
   if (civPlateau) {
-    parts.push(svgText(WIDTH - PAD, 96, "Civilian factories", { size: 13, color: "#9098ab", anchor: "end" }));
-    parts.push(svgText(WIDTH - PAD, 120, `${civPlateau.civ} (${civPlateau.stillGrowing ? "still growing" : "capped"})`, { size: 18, weight: 700, color: accent, anchor: "end" }));
+    parts.push(svgText(WIDTH - PAD, 96, "Civilian factories at war entry", { size: 13, color: "#9098ab", anchor: "end" }));
+    parts.push(svgText(WIDTH - PAD, 120, `${civPlateau.civ} (${civPlateau.stillGrowing ? "still building them" : `stopped building them ${fmtDate(civPlateau.date)}`})`, { size: 18, weight: 700, color: accent, anchor: "end" }));
   }
 
-  // Two columns, each with its own independent height: col 1 is the PP table (often the
-  // tallest single thing here once full advisor+law history is shown), col 2 stacks the
-  // current army composition directly above the army-at-war-entry snapshot — same column,
-  // so they read as a before/after pair rather than being split diagonally across the grid.
-  const colW = (GRID_WIDTH - PAD) / 2;
-  const col1X = PAD, col2X = PAD * 2 + colW;
-  let col1Y = headerHeight + PAD;
-  let col2Y = headerHeight + PAD;
-
+  // Advisors & laws, then the focus tree under it.
   const ppRows = buildAdvisorLawRows(t);
-  const ppCard = buildPPTableCardSVG(col1X, col1Y, colW, "Political Power Purchases", ppRows);
+  const ppCard = buildPPTableCardSVG(PAD, headerHeight + PAD, PP_CARD_W, "Advisors & Laws", ppRows);
   parts.push(ppCard.svg);
-  col1Y += ppCard.height + PAD;
+  const treeY = headerHeight + PAD + ppCard.height + PAD;
 
-  const activeTemplates = (t.currentArmyTemplates || []).filter((tpl) => tpl.count > 0).sort((a, b) => b.count - a.count).slice(0, 6);
-  const armyLines = activeTemplates.flatMap(formatTemplateCardLines);
-  const armyCard = buildCardSVG(col2X, col2Y, colW, "Army Composition (current)", armyLines);
-  parts.push(armyCard.svg);
-  col2Y += armyCard.height + PAD;
-
-  const warSnapshot = warDate ? findArmyTemplatesNearDate(tag, warDate) : null;
-  const warLines = [];
-  if (warSnapshot) {
-    if (HOI4Parser.dateSortKey(warSnapshot.date) !== HOI4Parser.dateSortKey(warDate)) {
-      warLines.push({ text: `Closest available save: ${fmtDate(warSnapshot.date)}`, size: 12, color: "#9098ab" });
-    }
-    const warActive = warSnapshot.templates.filter((tpl) => tpl.count > 0).sort((a, b) => b.count - a.count).slice(0, 6);
-    if (!warActive.length) warLines.push({ text: "No active division templates at this point", size: 14, color: "#9098ab" });
-    warLines.push(...warActive.flatMap(formatTemplateCardLines));
-  } else {
-    warLines.push({ text: "No data available", size: 14, color: "#9098ab" });
-  }
-  const warCard = buildCardSVG(col2X, col2Y, colW, "Army at War Entry", warLines);
-  parts.push(warCard.svg);
-  col2Y += warCard.height + PAD;
-
-  // Focus tree, offset below whichever column ran longer
-  const treeY = Math.max(col1Y, col2Y);
   parts.push(`<g transform="translate(0, ${treeY})">${treeInner}</g>`);
   const totalHeight = treeY + treeHeight + PAD;
 
@@ -1371,7 +1329,7 @@ function renderFocusMapPanel(t, tag) {
 
   // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
   // to be half a box (plus gap) wide. Same shapes as in-game, just narrower.
-  const ICON_H = focuses.some((f) => focusIconSet.has(f.icon)) ? 46 : 0;
+  const ICON_H = focuses.some((f) => focusIconSet.has(focusIconOf(f))) ? 46 : 0;
   const OVERLAP = ICON_H ? 6 : 0; // name box sits over the bottom of the icon
   const COL_W = 46, NODE_W = 82, NODE_H = ICON_H ? 32 : 40, ROW_H = NODE_H + (ICON_H ? 8 : 24) + ICON_H - OVERLAP;
   const cols = focusColumns(focuses);
@@ -1436,8 +1394,8 @@ function renderFocusMapPanel(t, tag) {
       ? svgRankDateLabel(x + NODE_W / 2, y + noteY, rank + 1, fmtDate(t.completedFocusDates[f.id]), textColor)
       : (isCurrent ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 8, color: textColor, anchor: "middle" }) : "");
     // Not-yet-taken focuses get a faded, grey icon so the taken path still stands out.
-    const icon = ICON_H && focusIconSet.has(f.icon)
-      ? `<image href="icons/focus/${encodeURIComponent(f.icon)}.webp" x="${x + NODE_W / 2 - 27}" y="${iconTop}" width="54" height="${ICON_H + 4}" preserveAspectRatio="xMidYMax meet"${isDone || isCurrent ? "" : ' style="filter:grayscale(1)" opacity="0.55"'}/>`
+    const icon = ICON_H && focusIconSet.has(focusIconOf(f))
+      ? `<image href="icons/focus/${encodeURIComponent(focusIconOf(f))}.webp" x="${x + NODE_W / 2 - 27}" y="${iconTop}" width="54" height="${ICON_H + 4}" preserveAspectRatio="xMidYMax meet"${isDone || isCurrent ? "" : ' style="filter:grayscale(1)" opacity="0.55"'}/>`
       : "";
     const rankOnIcon = ICON_H && rank != null
       ? `<text x="${x + NODE_W / 2}" y="${y - 3}" text-anchor="middle" font-size="17" font-weight="800" fill="${textColor}" stroke="#0b0d11" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">#${rank + 1}</text>`

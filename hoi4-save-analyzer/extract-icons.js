@@ -5,6 +5,9 @@
 //   node extract-icons.js --game incomplete ENG   -> only the UK in that one game
 // Writes icons/<kind>/<GFX name>.webp plus icons/<kind>/index.json for each kind:
 //   focus   - focus tree icons            index: list of GFX names (focus icons are named in the tree data)
+//             plus icons/focus/latest.json: { focus id: GFX name } for focuses whose picture changed
+//             since a game was played (the mod swapped it) — every
+//             game shows the newest picture.
 //   advisor - advisor portraits           index: { character token: GFX name }
 //   tech    - research icons              index: { tech id: GFX name }
 //   mio     - MIO + MIO upgrade icons     index: { org id, or "org id|upgrade token": GFX name }
@@ -268,17 +271,38 @@ const missing = { focus: [], advisor: [], tech: [], mio: [], law: [], trait: [],
 const add = (kind, key, gfx) => { if (gfx) want[kind].set(key, gfx); else missing[kind].push(key); };
 let skippedMioGames = [];
 
-const games = JSON.parse(fs.readFileSync(path.join(__dirname, "games", "games.json"), "utf8"))
-	.filter((g) => !onlyGames.length || onlyGames.includes(g.id));
+const allGames = JSON.parse(fs.readFileSync(path.join(__dirname, "games", "games.json"), "utf8"));
+const loadPayload = (g) => JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(__dirname, "games", `${g.id}.json.gz`))));
+const usedTreeIds = (payload, tagOk) => [...new Set(payload.saves.flatMap((s) => Object.entries(s.countries).filter(([t]) => tagOk(t)).map(([, c]) => c.focusTreeId)).filter(Boolean))];
+
+// Newest picture of every focus: games.json lists the newest game first, so the first game that
+// has a focus decides its picture. Matched by exact focus id only, so an old pre-rework tree keeps its own pictures.
+const latestFocusIcon = new Map();
+for (const g of allGames) {
+	const payload = loadPayload(g);
+	for (const id of usedTreeIds(payload, () => true)) {
+		for (const f of ((payload.focusTrees || {})[id] || { focuses: [] }).focuses) if (f.icon && !latestFocusIcon.has(f.id)) latestFocusIcon.set(f.id, f.icon);
+	}
+}
+const newestIcon = (f) => latestFocusIcon.get(f.id) || f.icon;
+const focusOverrides = {};
+
+const games = allGames.filter((g) => !onlyGames.length || onlyGames.includes(g.id));
 for (const g of games) {
-	const payload = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(__dirname, "games", `${g.id}.json.gz`))));
+	const payload = loadPayload(g);
 	const tagOk = (tag) => !onlyTags.length || onlyTags.includes(tag);
 	const roster = new Map(payload.advisorRoster || []);
 
 	// Focus trees: only the trees the (chosen) countries actually used in this game.
 	const trees = payload.focusTrees || {};
-	const treeIds = [...new Set(payload.saves.flatMap((s) => Object.entries(s.countries).filter(([t]) => tagOk(t)).map(([, c]) => c.focusTreeId)).filter(Boolean))];
-	for (const id of treeIds) for (const f of (trees[id] || { focuses: [] }).focuses) if (f.icon) add("focus", f.icon, f.icon);
+	for (const id of usedTreeIds(payload, tagOk)) {
+		for (const f of (trees[id] || { focuses: [] }).focuses) {
+			if (!f.icon) continue;
+			const gfx = newestIcon(f);
+			if (gfx !== f.icon) focusOverrides[f.id] = gfx;
+			add("focus", gfx, gfx);
+		}
+	}
 
 	const advisorIds = new Set(), techIds = new Set(), orgIds = new Set(), lawIds = new Set(), doctrineIds = new Set();
 	for (const s of payload.saves) {
@@ -358,6 +382,14 @@ for (const kind of Object.keys(want)) {
 	const bytes = [...files].reduce((a, n) => a + (fs.existsSync(path.join(dir, `${n}.webp`)) ? fs.statSync(path.join(dir, `${n}.webp`)).size : 0), 0);
 	const miss = [...new Set(missing[kind])];
 	report.push(`${kind}: ${want[kind].size} wanted, ${made} converted now, ${files.size} pictures on disk (${(bytes / 1024).toFixed(0)} KB), ${miss.length} without a picture${miss.length ? ": " + miss.slice(0, 8).join(", ") + (miss.length > 8 ? " ..." : "") : ""}`);
+}
+// Which focuses show a newer picture than the one their game was baked with.
+{
+	const file = path.join(ICONS, "focus", "latest.json");
+	const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+	const merged = { ...old, ...focusOverrides };
+	fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(merged).sort())));
+	report.push(`focus: ${Object.keys(merged).length} focuses use a newer picture than their game had`);
 }
 console.log(report.join("\n"));
 if (skippedMioGames.length) console.log(`No MIO icons for ${skippedMioGames.join(", ")} (their MIO upgrades aren't in the current mod).`);
