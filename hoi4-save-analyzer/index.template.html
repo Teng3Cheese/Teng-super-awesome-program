@@ -2294,12 +2294,13 @@ function icScoreCounts(tag) {
 }
 
 // Country tab marks: a ★ or 💀 automatically once it's 4 or more of a kind out of the 6 in the IC
-// score table, plus hand-picked ones from "marks" in games/games.json, e.g. "marks": { "ITA": "★" }.
+// score table, plus hand-picked ones from "marks" in games/games.json, e.g. "marks": { "ITA": "★" }; "none" hides them.
 const IC_TAB_MARKS = 4;
 function icTabMarks(tag) {
   if (!timelines) return "";
   const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
   const hand = (me && me.marks && me.marks[tag]) || "";
+  if (hand === "none") return ""; // automatic marks switched off by hand for this game (e.g. a gimmick build)
   const { stars, skulls } = icScoreCounts(tag);
   let out = "";
   if (hand.includes("★") || stars >= IC_TAB_MARKS) {
