@@ -15,8 +15,8 @@
 //   trait   - advisor trait corner icons  index: { trait token: "frame_N" } (frames of GFX_idea_traits_strip)
 //   doctrine - grand + subdoctrine icons  index: { doctrine id: GFX name }
 // Pictures are stored once per GFX name, so icons shared by several things aren't duplicated.
-// MIO icons come from the current mod only: a game whose MIO upgrades don't exist in the current
-// mod any more (older games, from before the MIO rework) gets none.
+// MIO icons: as named by the mod version the game was played on (baked into the game by
+// game-trees.js), falling back to the current mod's.
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
@@ -58,7 +58,12 @@ function spriteMap() {
 			const text = fs.readFileSync(path.join(dir, f), "latin1");
 			const re = /name\s*=\s*"?(GFX_[\w.-]+)"?[^}]*?texturefile\s*=\s*"([^"]+)"/gi; // mod files also write textureFile
 			let m;
-			while ((m = re.exec(text))) map.set(m[1], m[2].replace(/\\/g, "/"));
+			while ((m = re.exec(text))) {
+				// A later definition wins, unless its picture file doesn't exist and the earlier one's does
+				// (the mod defines GFX_idea_Kharkiv_Tractor_Plant twice, once pointing at a missing file).
+				const tex = m[2].replace(/\\/g, "/");
+				if (!map.has(m[1]) || findTexture(tex) || !findTexture(map.get(m[1]))) map.set(m[1], tex);
+			}
 		}
 	}
 	return map;
@@ -105,7 +110,8 @@ function readUncompressedDds(file) {
 // Top-level "key = { ... }" blocks of a script file, one level below `depth`, as [key, body] pairs.
 // Comments are dropped unless keepComments is set.
 function blocks(text, depth = 0, keepComments = false) {
-	if (!keepComments) text = text.replace(/#[^\n]*/g, "");
+	// A # starts a comment, except inside "quotes" (e.g. a colour code), where cutting the rest of the line could take a closing brace with it.
+	if (!keepComments) text = text.replace(/("[^"\n]*")|#[^\n]*/g, (m, quoted) => quoted || "");
 	const out = [];
 	let d = 0, start = -1, key = null;
 	for (let i = 0; i < text.length; i++) {
@@ -122,6 +128,8 @@ function blocks(text, depth = 0, keepComments = false) {
 			if (d === depth && key) { out.push([key, text.slice(start, i)]); key = null; }
 		}
 	}
+	// A file missing its last closing brace (the mod's SOV ideas file is): the game reads it anyway, so do the same.
+	if (key && d > depth) out.push([key, text.slice(start)]);
 	return out;
 }
 const scriptFiles = (rel) => [GAME, MOD].flatMap((root) => {
@@ -331,14 +339,22 @@ for (const g of games) {
 		const gfx = `GFX_${id}_medium`;
 		add("tech", id, sprites.has(gfx) ? gfx : null);
 	}
-	// MIOs: the whole upgrade tree of every founded org is shown, so every node in it needs a picture.
+	// MIOs: the company logo, and a picture for every node of its upgrade tree that still exists in the
+	// current mod. Older games (before the MIO rework) have some upgrades the mod has since dropped:
+	// those show just their name plate.
 	const orgTrees = (payload.mioTraits && payload.mioTraits.orgTrees) || {};
-	const orgNodes = [...orgIds].map((o) => [o, orgTrees[o] || [], mioIcons.traitsOf(o)]);
-	if (orgNodes.some(([, nodes, icons]) => nodes.some((n) => !icons.has(n.id)))) { skippedMioGames.push(g.id); continue; }
-	for (const [o, nodes, icons] of orgNodes) {
-		add("mio", o, mioIcons.iconOf(o));
-		for (const n of nodes) add("mio", `${o}|${n.id}`, icons.get(n.id));
+	let gone = 0;
+	const orgInfo = (payload.mioTraits && payload.mioTraits.orgs) || {};
+	for (const o of orgIds) {
+		const icons = mioIcons.traitsOf(o);
+		add("mio", o, (orgInfo[o] && orgInfo[o].icon) || mioIcons.iconOf(o));
+		for (const n of orgTrees[o] || []) {
+			const gfx = n.icon || icons.get(n.id);
+			if (gfx) add("mio", `${o}|${n.id}`, gfx);
+			else gone++;
+		}
 	}
+	if (gone) skippedMioGames.push(`${g.id} (${gone})`);
 }
 
 // ---- Convert ----
@@ -392,4 +408,4 @@ for (const kind of Object.keys(want)) {
 	report.push(`focus: ${Object.keys(merged).length} focuses use a newer picture than their game had`);
 }
 console.log(report.join("\n"));
-if (skippedMioGames.length) console.log(`No MIO icons for ${skippedMioGames.join(", ")} (their MIO upgrades aren't in the current mod).`);
+if (skippedMioGames.length) console.log(`MIO upgrades with no picture: ${skippedMioGames.join(", ")}.`);

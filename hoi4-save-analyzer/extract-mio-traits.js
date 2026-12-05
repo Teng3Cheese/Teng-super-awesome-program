@@ -74,6 +74,7 @@ function parseTraitBlock(body) {
 	const anyParentMatch = /any_parent\s*=\s*\{([^}]*)\}/.exec(body);
 	const allParentsMatch = /all_parents\s*=\s*\{([^}]*)\}/.exec(body);
 	const relPosMatch = /(?:^|\n)\s*relative_position_id\s*=\s*(\S+)/.exec(body);
+	const iconMatch = /(?:^|\n)\s*icon\s*=\s*"?(GFX_[\w.-]+)/.exec(body);
 	const parents = new Set([
 		...(anyParentMatch ? anyParentMatch[1].trim().split(/\s+/).filter(Boolean) : []),
 		...(allParentsMatch ? allParentsMatch[1].trim().split(/\s+/).filter(Boolean) : []),
@@ -88,6 +89,7 @@ function parseTraitBlock(body) {
 		y: posMatch ? Number(posMatch[2]) : null,
 		parents: [...parents],
 		relativePositionId: relPosMatch ? relPosMatch[1] : null,
+		icon: iconMatch ? iconMatch[1] : null,
 	};
 }
 
@@ -158,6 +160,7 @@ function main() {
 
 	const orgNames = {};
 	const orgIncludeOf = {}; // orgId -> the id it `include`s, if any (one hop — see below)
+	const orgIconOwn = {}; // orgId -> its own logo (GFX name), if it names one
 	// Raw per-org data, scoped to exactly what that org's own file text defines — nothing here
 	// is shared or merged across orgs yet (see point 2 in the header comment above).
 	const rawOrgs = new Map();
@@ -168,7 +171,10 @@ function main() {
 		for (const [orgId, orgBodies] of topLevel) {
 			const orgBody = orgBodies[orgBodies.length - 1];
 
-			const orgTopLevel = walkAndCapture(orgBody, (k) => k === "name" || k === "include");
+			const orgTopLevel = walkAndCapture(orgBody, (k) => k === "name" || k === "include" || k === "icon");
+			const iconBodies = orgTopLevel.get("icon") || [];
+			const ownIcon = /^"?(GFX_[\w.-]+)/.exec(iconBodies[iconBodies.length - 1] || "");
+			if (ownIcon) orgIconOwn[orgId] = ownIcon[1];
 			const orgNameBodies = orgTopLevel.get("name") || [];
 			const orgNameKey = orgNameBodies[orgNameBodies.length - 1];
 			const includeBodies = orgTopLevel.get("include") || [];
@@ -205,6 +211,7 @@ function main() {
 				x: te.x ?? 0,
 				y: te.y ?? 0,
 				parents: te.parents,
+				...(te.icon ? { icon: te.icon } : {}),
 			});
 		}
 		for (const ov of raw.overrideEntries) {
@@ -212,6 +219,7 @@ function main() {
 			if (!existing) continue;
 			if (ov.x !== null) existing.x = ov.x;
 			if (ov.y !== null) existing.y = ov.y;
+			if (ov.icon) existing.icon = ov.icon;
 		}
 		fixRelativePositions(nodes, raw.traitEntries);
 
@@ -235,7 +243,10 @@ function main() {
 	const orgs = {};
 	for (const [orgId, name] of Object.entries(orgNames)) {
 		const includeId = orgIncludeOf[orgId];
-		orgs[orgId] = { name, baseType: includeId ? orgNames[includeId] || null : null };
+		// An org with no logo of its own shows the one of the org it copies.
+		let icon = orgIconOwn[orgId], up = orgIncludeOf[orgId];
+		for (let n = 0; !icon && up && n < 10; n++) { icon = orgIconOwn[up]; up = orgIncludeOf[up]; }
+		orgs[orgId] = { name, baseType: includeId ? orgNames[includeId] || null : null, ...(icon ? { icon } : {}) };
 	}
 
 	const totalNodes = Object.values(orgTrees).reduce((sum, nodes) => sum + nodes.length, 0);

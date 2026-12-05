@@ -1478,7 +1478,8 @@ function resolveCharacterName(token) {
 
 function resolveIdeaLabel(id) {
   const laws = window.LAW_IDEAS || {};
-  if (laws[id]) return { isLaw: true, name: laws[id].name, category: laws[id].category, cost: laws[id].cost, level: laws[id].level };
+  // law-ideas.json also lists the companies bought with political power (company: true).
+  if (laws[id]) return { isLaw: !laws[id].company, isCompany: !!laws[id].company, name: laws[id].name, category: laws[id].category, cost: laws[id].cost, level: laws[id].level };
   return { isLaw: false, name: prettifyToken(id), category: null, cost: null, level: null };
 }
 
@@ -1710,7 +1711,7 @@ function buildAdvisorLawRows(t) {
     // whatever this category defaulted to at game start — iterating ppEvents (rather than
     // t.currentIdeas) already skips those on its own, since a never-changed default never
     // generates an idea_adopted event in the first place.
-    if (!info.isLaw) continue;
+    if (!info.isLaw && !info.isCompany) continue; // laws and companies hired with political power
     // Same "replaced X" idea as the advisor rows above: find whichever law in the SAME
     // category got removed on the SAME date this one was adopted (same pairing logic
     // resolveLawEventCost already uses to price a leveled law jump).
@@ -1718,16 +1719,19 @@ function buildAdvisorLawRows(t) {
     const removedInCategory = windowEvents.find((ev) => {
       if (ev.kind !== "idea_removed") return false;
       const rInfo = resolveIdeaLabel(ev.label);
-      return rInfo.isLaw && rInfo.category === info.category;
+      return (rInfo.isLaw || rInfo.isCompany) && rInfo.category === info.category;
     });
+    const replaced = removedInCategory ? resolveIdeaLabel(removedInCategory.label).name : null;
+    // A company swapped for its own better version (Gosproyektstroy -> Gosproyektstroy) was upgraded, not replaced.
+    const upgraded = info.isCompany && replaced === info.name;
     rows.push({
       sortKey: HOI4Parser.dateSortKey(e.date),
       sinceDate: e.date,
       slot: info.category,
-      name: info.name,
+      name: upgraded ? `${info.name} (upgraded)` : info.name,
       lawId: e.label,
       tagline: null,
-      replacedWith: removedInCategory ? resolveIdeaLabel(removedInCategory.label).name : null,
+      replacedWith: upgraded ? null : replaced,
       cost: info.cost != null ? `${info.cost} PP` : "?",
     });
   }
@@ -2358,7 +2362,11 @@ function icScorePct(tag, date, col) {
     .filter((x) => x.e && (x.e.era || "") === (mine.era || "") && (x.e.annex || "") === (mine.annex || "") && x.e.at[date] && !down(x.e));
   const others = same.filter((x) => x.id !== me.id).map((x) => x.e.at[date][col]);
   if (!others.length) return "";
-  const avg = others.reduce((a, b) => a + b, 0) / others.length;
+  // Only one other game: compare with the average of the two, so the pair reads +12% / −12%
+  // instead of +27% / −21% (each measured against the other).
+  const pair = others.length === 1;
+  const pool = pair ? same.map((x) => x.e.at[date][col]) : others;
+  const avg = pool.reduce((a, b) => a + b, 0) / pool.length;
   if (avg < 1000) return ""; // tiny dockyards: 0 vs 13 IC would read as -100%
   const all = same.map((x) => x.e.at[date][col]);
   const mean = all.reduce((a, b) => a + b, 0) / all.length;
@@ -2369,7 +2377,7 @@ function icScorePct(tag, date, col) {
   const pct = Math.round(diff * 100);
   const verdict = diff > band ? "Green: clearly better than usual." : diff < -band ? "Red: clearly worse than usual." : "Yellow: about normal.";
   const name = escapeXML(icTagName(tag));
-  return ` <span style="color:${color};font-size:11px;cursor:help" title="${Math.abs(pct)}% ${diff >= 0 ? "more" : "less"} ${IC_COL_NAMES[col]} by ${fmtDate(date)} than ${name} usually gets${mine.annex ? ` in games where it annexed ${escapeXML(icTagName(mine.annex))}` : ""} (${others.length === 1 ? "the other such game" : `average of its other ${others.length} games`}: ${Math.round(avg).toLocaleString()}).\n${verdict} Yellow is within ±${Math.round(band * 100)}%, which depends on how much ${name}'s results normally vary between games.">${pct > 0 ? "+" : pct < 0 ? "−" : "±"}${Math.abs(pct)}%</span>`;
+  return ` <span style="color:${color};font-size:11px;cursor:help" title="${Math.abs(pct)}% ${diff >= 0 ? "more" : "less"} ${IC_COL_NAMES[col]} by ${fmtDate(date)} than ${name} usually gets${mine.annex ? ` in games where it annexed ${escapeXML(icTagName(mine.annex))}` : ""} (${pair ? "average of the only two such games" : `average of its other ${others.length} games`}: ${Math.round(avg).toLocaleString()}).\n${verdict} Yellow is within ±${Math.round(band * 100)}%, which depends on how much ${name}'s results normally vary between games.">${pct > 0 ? "+" : pct < 0 ? "−" : "±"}${Math.abs(pct)}%</span>`;
 }
 
 const IC_TAB_DATES = ["1939.9.1.1", "1941.9.14.1"];

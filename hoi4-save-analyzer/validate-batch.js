@@ -9,7 +9,7 @@ const { buildAllTimelines } = require("./timeline-builder.js");
 const LAW_IDEAS = require("./law-ideas.json");
 
 function isLaw(id) {
-	return !!LAW_IDEAS[id];
+	return !!LAW_IDEAS[id] && !LAW_IDEAS[id].company;
 }
 
 // Mirrors computePPReconciliation() in index.template.html.

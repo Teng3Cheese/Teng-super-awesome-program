@@ -33,7 +33,7 @@ function loadLocalisation(dirs) {
 		for (const file of fs.readdirSync(dir)) {
 			if (!file.endsWith(".yml")) continue;
 			const text = fs.readFileSync(path.join(dir, file), "utf8");
-			const re = /^\s*([A-Za-z0-9_.\-]+):\d*\s*"(.*)"\s*$/gm;
+			const re = /^\s*([A-Za-z0-9_.\-]+):\d*\s*"(.*)"\s*(?:#.*)?$/gm; // a line may end in a # comment
 			let m;
 			while ((m = re.exec(text)) !== null) map.set(m[1], m[2]);
 		}
@@ -93,6 +93,25 @@ function main() {
 	const files = listFilesToProcess(modDir, gameDir);
 	console.log(`Processing ${files.length} idea files...`);
 
+	// Companies hired with political power (Japan's zaibatsu, tank/naval/aircraft/materiel makers):
+	// ideas in these categories. Their price is the slot group's `cost` in common/idea_tags.
+	const COMPANY_CATEGORIES = ["industrial_concern", "tank_manufacturer", "naval_manufacturer", "aircraft_manufacturer", "materiel_manufacturer"];
+	const slotCost = new Map();
+	for (const root of [gameDir, modDir]) {
+		const dir = path.join(root, "common", "idea_tags");
+		if (!fs.existsSync(dir)) continue;
+		for (const file of fs.readdirSync(dir).filter((x) => x.endsWith(".txt"))) {
+			for (const [, bodies] of walkAndCapture(stripComments(fs.readFileSync(path.join(dir, file), "utf8")), () => true)) {
+				for (const [, groups] of walkAndCapture(bodies[0], () => true)) {
+					const g = groups[0] || "";
+					const cost = /(?:^|\n)\s*cost\s*=\s*(\d+)/.exec(g);
+					if (cost) for (const m of g.matchAll(/(?:^|\n)\s*slot\s*=\s*(\w+)/g)) slotCost.set(m[1], Number(cost[1]));
+				}
+			}
+		}
+	}
+	const companyIds = new Map(); // idea id -> { category, cost }
+
 	const lawIds = new Set();
 	const categoryOf = new Map(); // idea id -> category name (for display, e.g. "Economy Law")
 	const costOf = new Map(); // idea id -> exact cost = N field from its own definition
@@ -108,6 +127,13 @@ function main() {
 			continue;
 		}
 		for (const cat of cats) {
+			if (COMPANY_CATEGORIES.includes(cat.category)) {
+				for (const id of cat.ids) {
+					const own = /(?:^|\n)\s*cost\s*=\s*(\d+)/.exec(cat.bodyById.get(id) || "");
+					const nameKey = /(?:^|\n)\s*name\s*=\s*"?(\w+)/.exec(cat.bodyById.get(id) || "");
+					companyIds.set(id, { category: cat.category, cost: own ? Number(own[1]) : slotCost.get(cat.category) ?? null, nameKey: nameKey ? nameKey[1] : null });
+				}
+			}
 			if (cat.isLaw) {
 				categoriesWithLaw++;
 				for (const id of cat.ids) {
@@ -144,6 +170,36 @@ function main() {
 			level: levelOf.has(id) ? levelOf.get(id) : null,
 		};
 	}
+
+	// A company's name. "$other_key$" points at another entry; an upgraded copy (ITA_danieli_improved,
+	// SOV_gosproyektstroy_2_usa) often has no name of its own, so it takes the original's + "(upgraded)".
+	const companyName = (id, nameKey) => {
+		const own = (key) => {
+			let v = loc.get(key);
+			const ref = v && /^\$(\w+)\$$/.exec(v.trim());
+			if (ref) v = loc.get(ref[1]);
+			return v && !v.includes("[") && !v.includes("$") ? v : null;
+		};
+		if (own(id)) return own(id);
+		if (nameKey && own(nameKey)) return own(nameKey); // its own "name = SOV_gosproyektstroy_1"
+		const parts = id.split("_");
+		for (let n = parts.length - 1; n >= 2; n--) {
+			const base = own(parts.slice(0, n).join("_"));
+			if (base) return `${base} (upgraded)`;
+		}
+		return id;
+	};
+	for (const [id, c] of companyIds) {
+		if (lawMeta[id]) continue;
+		lawMeta[id] = {
+			name: companyName(id, c.nameKey),
+			category: prettifyCategory(c.category),
+			cost: c.cost,
+			level: null,
+			company: true, // not a law: shown with the advisors and laws, but never priced as a law change
+		};
+	}
+	console.log(`Found ${companyIds.size} companies bought with political power.`);
 
 	fs.writeFileSync(path.join(__dirname, "law-ideas.json"), JSON.stringify(lawMeta));
 	console.log("Wrote law-ideas.json");
