@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const HOI4Parser = require("./parser.js");
+const TimelineBuilder = require("./timeline-builder.js");
 const { modDataForGame } = require("./game-trees.js");
 
 const folder = process.argv[2];
@@ -93,6 +94,37 @@ try {
 } catch (err) {
 	console.log("WARNING: couldn't get the focus trees and MIOs from that day, the site will use the current ones:", err.message);
 }
+// IC score of each player country at the compared dates, [total, military, dockyards], so the page
+// can mark the best and worst game for each country. USA and Romania got new focus trees partway
+// through the campaign; games on the old tree are marked "pre" and left out of that.
+const REWORKED = new Set(["USA", "ROM"]);
+function icSummary(sorted, trees) {
+	const out = {};
+	const players = new Set(sorted.flatMap((s) => Object.keys(s.playerCountries || {})));
+	for (const tag of players) {
+		const lastKey = sorted[sorted.length - 1].dateSortKey;
+		const at = {};
+		for (const d of TimelineBuilder.IC_SCORE_DATES) {
+			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = TimelineBuilder.icSplitBy(sorted, tag, d).map(Math.round);
+		}
+		const entry = { at };
+		// Dates where it had lost most of its industry: the number is shown, but not compared.
+		const collapsed = Object.keys(at).filter((d) => TimelineBuilder.icCollapsedAt(sorted, tag, d));
+		if (collapsed.length) entry.collapsed = collapsed;
+		if (REWORKED.has(tag)) {
+			const lastSeen = [...sorted].reverse().find((s) => s.countries[tag]);
+			const tree = trees[lastSeen && lastSeen.countries[tag].focusTreeId];
+			// The old trees borrow a few TPMP_ focuses too, so go by most of the tree being the reworked one.
+			entry.era = tree && tree.focuses.filter((f) => f.id.startsWith(`TPMP_${tag}_`)).length > tree.focuses.length / 2 ? "post" : "pre";
+		}
+		out[tag] = entry;
+	}
+	// Nobody on Bulgaria by Sep 1939 (no player, or not producing): Romania annexed it. That Romania
+	// is a different beast, so it's only compared with other such games and can't get stars.
+	if (out.ROM && !(out.BUL && out.BUL.at["1939.9.1.1"])) out.ROM.annex = "BUL";
+	return out;
+}
+
 const gz = zlib.gzipSync(JSON.stringify(payload), { level: 9 });
 const outDir = path.join(__dirname, "games");
 fs.mkdirSync(outDir, { recursive: true });
@@ -103,13 +135,17 @@ const list = fs.existsSync(listPath) ? JSON.parse(fs.readFileSync(listPath, "utf
 const old = list.find((g) => g.id === id);
 const entry = {
 	id,
+	date: (old && old.date) || folderName.replace(/^[0-9]{4}-(?=[0-9]{2}-[0-9]{2}$)/, ""),
 	title: process.argv[3] || (old && old.title) || folderName.replace(/^[0-9]{4}-(?=[0-9]{2}-[0-9]{2}$)/, ""), // 2026-07-25 -> 07-25
 	saves: saves.length,
 	from: saves[0].date,
 	to: saves[saves.length - 1].date,
 	played: Math.round(Math.min(...saves.map((s) => s.fileLastModified))),
+	ic: icSummary(saves, payload.focusTrees || {}),
 	bakedAt: Date.now(),
 };
+// Hand-picked tab stars and skulls (edited in games.json) survive a re-bake.
+if (old && old.marks) entry.marks = old.marks;
 const next = [...list.filter((g) => g.id !== id), entry].sort((a, b) => b.played - a.played);
 fs.writeFileSync(listPath, JSON.stringify(next, null, "\t") + "\n");
 console.log(`${entry.title}: ${saves.length} saves, ${entry.from} -> ${entry.to}, ${(gz.length / 1e6).toFixed(2)}MB -> games/${id}.json.gz`);

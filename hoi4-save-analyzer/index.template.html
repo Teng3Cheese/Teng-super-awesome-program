@@ -30,11 +30,11 @@
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
+    gap: 8px;
   }
-  header h1 { font-size: 18px; margin: 0; margin-right: auto; white-space: nowrap; }
-  header h1 small { display:block; font-weight:normal; color: var(--muted); font-size: 12px; }
+  header h1 { font-size: 18px; margin: 0; margin-right: auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  header h1 small { display:block; overflow: hidden; text-overflow: ellipsis; font-weight:normal; color: var(--muted); font-size: 12px; }
+  header button { white-space: nowrap; flex-shrink: 0; padding: 6px 10px; font-size: 12.5px; }
   button, .btn {
     background: var(--panel2);
     border: 1px solid var(--border);
@@ -54,17 +54,7 @@
   #gamePicker button small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
   #gamePicker button.active { border-color: var(--accent); background: #1a2230; }
 
-  #dropzone {
-    margin: 16px 20px;
-    border: 2px dashed var(--border);
-    border-radius: 10px;
-    padding: 26px;
-    text-align: center;
-    color: var(--muted);
-    transition: border-color .15s, background .15s;
-  }
-  #dropzone.drag { border-color: var(--accent); background: #1a2230; }
-  #dropzone .actions { margin-top: 10px; display:flex; gap:10px; justify-content:center; flex-wrap: wrap; }
+  body.drag { outline: 2px dashed var(--accent); outline-offset: -6px; }
 
   #progressWrap { margin: 0 20px 16px; display: none; }
   #progressBar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
@@ -93,6 +83,8 @@
     line-height: 1.3;
   }
   .tab .tabName { font-weight: 700; }
+  .tab .marks { margin-left: 4px; letter-spacing: -1px; color: #ffcf4a; font-size: 11px; }
+  .tab.active .marks { color: inherit; }
   .tab .tabPlayer { font-size: 10.5px; color: var(--muted); font-weight: normal; }
   .tab.active { background: var(--accent); color: #0b1220; border-color: var(--accent); }
   .tab.active .tabPlayer { color: #0b1220; opacity: .7; }
@@ -216,22 +208,14 @@
 
 <header>
   <h1>HOI4 Build Analyser<small>focus order · political power · research · production, per country over time</small></h1>
-  <button id="btnSaveCache" disabled>💾 Save analysis…</button>
-  <button id="btnLoadCache">📂 Load analysis…</button>
+  <button id="btnPickFolder" title="Load a folder of .hoi4 saves (or drag save files anywhere onto the page)">📁 Open Folder</button>
+  <input type="file" id="folderInput" webkitdirectory directory multiple />
+  <button id="btnSaveCache" disabled title="Save this analysis as a JSON file">💾 Save JSON</button>
+  <button id="btnLoadCache" title="Load a saved analysis JSON file">📂 Load JSON</button>
   <input type="file" id="cacheInput" accept=".json" />
 </header>
 
 <div id="gamePicker"></div>
-
-<div id="dropzone">
-  Drag a week's <code>.hoi4</code> autosave files here
-  <div class="actions">
-    <button id="btnPickFiles">Choose files…</button>
-    <button id="btnPickFolder">Choose folder…</button>
-  </div>
-  <input type="file" id="fileInput" accept=".hoi4" multiple />
-  <input type="file" id="folderInput" webkitdirectory directory multiple />
-</div>
 
 <div id="progressWrap">
   <div id="progressBar"><div id="progressFill"></div></div>
@@ -573,6 +557,7 @@ function loadCache(file) {
 // ---------- Ready-made games (games/, written by bake-game.js) ----------
 
 let activeGameId = null;
+let bakedGames = []; // games/games.json, once loaded
 
 function setActiveGame(id) {
   activeGameId = id;
@@ -590,13 +575,16 @@ async function initGamePicker() {
   } catch (err) {
     return;
   }
+  bakedGames = games;
   if (!games.length) return;
   const wrap = el("gamePicker");
   wrap.innerHTML = `<span class="pickerLabel">Pick a game:</span>`;
   for (const g of games) {
     const btn = document.createElement("button");
     btn.dataset.game = g.id;
-    btn.innerHTML = `${escapeXML(g.title)}<small>${g.saves} saves</small>`;
+    // Named games keep their date (the day it was played) next to the save count.
+    const date = g.date && g.date !== g.title ? `${escapeXML(g.date)} · ` : "";
+    btn.innerHTML = `${escapeXML(g.title)}<small>${date}${g.saves} saves</small>`;
     btn.onclick = () => loadGame(g);
     wrap.appendChild(btn);
   }
@@ -668,7 +656,7 @@ function renderCountryTabs() {
       btn.style.setProperty("--tab-ink", bright ? "#0b1220" : "#ffffff");
       btn.classList.add("tinted");
     }
-    btn.innerHTML = `<span class="tabName">${escapeXML(name)}</span>` +
+    btn.innerHTML = `<span class="tabName">${escapeXML(name)}${icTabMarks(tag)}</span>` +
       (players.length ? `<span class="tabPlayer">${escapeXML(players.join(", "))}</span>` : "");
     const available = hasData(tag);
     btn.disabled = !timelines || !available;
@@ -2230,12 +2218,141 @@ function bindConstructionSlider(t) {
   };
 }
 
+// ---- IC score ----
+// No rating, just the estimate at three moments, for comparing builds by hand:
+//  - the invasion of Poland (Sep 1, 1939)
+//  - halfway between Barbarossa (Jun 22, 1941) and Pearl Harbor (Dec 7, 1941): Sep 14, 1941
+//  - 5 months before the game's last save (the very end is usually someone losing factories)
+// Each cell of the first two rows (total / military / dockyards at Sep 1939 and Sep 1941) gets a ★
+// if it's this country's best across the baked games, and a 💀 if it's its worst. Old-tree USA and
+// Romania games are left out. Needs at least 3 games to compare.
+const IC_COL_NAMES = ["total IC", "military factory IC", "dockyard IC"];
+function icTagName(tag) {
+  const hit = TAGS.find(([t]) => t === tag);
+  return hit ? hit[1] : tag;
+}
+
+function icScoreMark(tag, date, col, value) {
+  const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
+  const mine = me && me.ic && me.ic[tag];
+  const down = (e) => (e.collapsed || []).includes(date);
+  if (!mine || mine.era === "pre" || mine.annex || !mine.at[date] || down(mine)) return "";
+  const vals = bakedGames.map((g) => g.ic && g.ic[tag]).filter((e) => e && e.era !== "pre" && !e.annex && e.at[date] && !down(e)).map((e) => e.at[date][col]);
+  if (vals.length < 3) return "";
+  const v = mine.at[date][col];
+  // Only a single clear best or worst counts: several games tied (often 0 dockyards) get nothing.
+  const only = (x) => vals.filter((y) => y === x).length === 1;
+  const what = `${IC_COL_NAMES[col]} by ${fmtDate(date)}`;
+  if (v === Math.max(...vals) && only(v)) return ` <span title="★ Best game: the most ${what} of all ${vals.length} ${escapeXML(icTagName(tag))} games." style="color:#ffcf4a;cursor:help">★</span>`;
+  if (v > 0 && v === Math.min(...vals) && only(v)) return ` <span title="💀 Worst game: the least ${what} of all ${vals.length} ${escapeXML(icTagName(tag))} games." style="cursor:help">💀</span>`;
+  return "";
+}
+
+// "+18%" against the average of this country's other games (same focus tree era for USA and
+// Romania). Yellow = within half of this country's normal game-to-game swing (its standard
+// deviation), so steady countries get a narrow band and swingy ones a wide one; green above, red below.
+function icScorePct(tag, date, col) {
+  const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
+  const mine = me && me.ic && me.ic[tag];
+  const down = (e) => (e.collapsed || []).includes(date);
+  if (!mine || !mine.at[date] || down(mine)) return "";
+  const same = bakedGames.map((g) => ({ id: g.id, e: g.ic && g.ic[tag] }))
+    .filter((x) => x.e && (x.e.era || "") === (mine.era || "") && (x.e.annex || "") === (mine.annex || "") && x.e.at[date] && !down(x.e));
+  const others = same.filter((x) => x.id !== me.id).map((x) => x.e.at[date][col]);
+  if (!others.length) return "";
+  const avg = others.reduce((a, b) => a + b, 0) / others.length;
+  if (avg < 1000) return ""; // tiny dockyards: 0 vs 13 IC would read as -100%
+  const all = same.map((x) => x.e.at[date][col]);
+  const mean = all.reduce((a, b) => a + b, 0) / all.length;
+  const swing = Math.sqrt(all.reduce((a, b) => a + (b - mean) ** 2, 0) / all.length) / mean;
+  const band = Math.max(0.03, swing / 2);
+  const diff = mine.at[date][col] / avg - 1;
+  const color = diff > band ? "#5fd35f" : diff < -band ? "#ff6b6b" : "#e8c547";
+  const pct = Math.round(diff * 100);
+  const verdict = diff > band ? "Green: clearly better than usual." : diff < -band ? "Red: clearly worse than usual." : "Yellow: about normal.";
+  const name = escapeXML(icTagName(tag));
+  return ` <span style="color:${color};font-size:11px;cursor:help" title="${Math.abs(pct)}% ${diff >= 0 ? "more" : "less"} ${IC_COL_NAMES[col]} by ${fmtDate(date)} than ${name} usually gets${mine.annex ? ` in games where it annexed ${escapeXML(icTagName(mine.annex))}` : ""} (${others.length === 1 ? "the other such game" : `average of its other ${others.length} games`}: ${Math.round(avg).toLocaleString()}).\n${verdict} Yellow is within ±${Math.round(band * 100)}%, which depends on how much ${name}'s results normally vary between games.">${pct > 0 ? "+" : pct < 0 ? "−" : "±"}${Math.abs(pct)}%</span>`;
+}
+
+const IC_TAB_DATES = ["1939.9.1.1", "1941.9.14.1"];
+// How many ★ and 💀 this country got in the IC score table for the loaded game.
+function icScoreCounts(tag) {
+  const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
+  const mine = me && me.ic && me.ic[tag];
+  let stars = 0, skulls = 0;
+  if (mine) {
+    for (const [d, v] of Object.entries(mine.at)) {
+      if (!IC_TAB_DATES.includes(d)) continue; // tab marks only count the 1939 and 1941 rows
+      for (let col = 0; col < 3; col++) {
+        const m = icScoreMark(tag, d, col, v[col]);
+        if (m.includes("★")) stars++;
+        if (m.includes("💀")) skulls++;
+      }
+    }
+  }
+  return { stars, skulls };
+}
+
+// Country tab marks: a ★ or 💀 automatically once it's 4 or more of a kind out of the 6 in the IC
+// score table, plus hand-picked ones from "marks" in games/games.json, e.g. "marks": { "ITA": "★" }.
+const IC_TAB_MARKS = 4;
+function icTabMarks(tag) {
+  if (!timelines) return "";
+  const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
+  const hand = (me && me.marks && me.marks[tag]) || "";
+  const { stars, skulls } = icScoreCounts(tag);
+  let out = "";
+  if (hand.includes("★") || stars >= IC_TAB_MARKS) {
+    out += `<span class="marks" title="${stars >= IC_TAB_MARKS ? `${stars} of 6 IC scores are this country's best across all games` : "Hand-picked: a build worth copying"} (see the IC score under Production)">★</span>`;
+  }
+  if (hand.includes("💀") || skulls >= IC_TAB_MARKS) {
+    out += `<span class="marks" title="${skulls >= IC_TAB_MARKS ? `${skulls} of 6 IC scores are this country's worst across all games` : "Hand-picked: a build not to copy"} (see the IC score under Production)">💀</span>`;
+  }
+  return out;
+}
+
+function renderIcScore(t) {
+  const sorted = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey).filter((x) => x.countries[t.tag]);
+  if (!sorted.length || !sorted.some((x) => x.countries[t.tag].production && (x.countries[t.tag].production.military_lines || []).some((l) => l.speed != null))) return "";
+  const lastSave = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey).pop().date;
+  const [ly, lm, ld] = lastSave.split(".").map(Number);
+  const back = new Date(Date.UTC(ly, lm - 1 - 5, ld));
+  const endDate = `${back.getUTCFullYear()}.${back.getUTCMonth() + 1}.${back.getUTCDate()}.1`;
+  const lastKey = HOI4Parser.dateSortKey(sorted[sorted.length - 1].date);
+  const moments = [
+    ["Invasion of Poland", "1939.9.1.1"],
+    ["Halfway between Barbarossa and Pearl Harbor", "1941.9.14.1"],
+    ["Start of 1943", "1943.1.1.1"],
+    ["5 months before the end", endDate],
+  ].filter(([, d]) => HOI4Parser.dateSortKey(d) <= lastKey)
+    .sort((x, y) => HOI4Parser.dateSortKey(x[1]) - HOI4Parser.dateSortKey(y[1]));
+  // Dates where the country had stopped producing (capitulated, annexed) are left out.
+  const gone = moments.filter(([, d]) => !TimelineBuilder.icProducingAt(sorted, t.tag, d));
+  const shown = moments.filter(([, d]) => TimelineBuilder.icProducingAt(sorted, t.tag, d));
+  if (!shown.length) return "";
+  const fmt = (n) => Math.round(n).toLocaleString();
+  const collapsed = shown.filter(([, d]) => TimelineBuilder.icCollapsedAt(sorted, t.tag, d));
+  const rows = shown.map(([label, d]) => {
+    const vals = TimelineBuilder.icSplitBy(sorted, t.tag, d);
+    const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : "");
+    const tip = (col) => `title="${fmt(vals[col])} ${IC_COL_NAMES[col]} put into production from Jan 1, 1936 to ${fmtDate(d)}${col === 0 ? " (military factories + dockyards)" : ""}"`;
+    const isDown = collapsed.some(([, c]) => c === d);
+    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td></tr>`;
+  }).join("");
+  return `<div class="sub" style="margin-top:4px"><b>IC score</b> · total IC put into production since Jan 1, 1936 (estimate)</div>
+    <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military factories</th><th>Dockyards</th></tr></thead><tbody>${rows}</tbody></table>
+    ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of ${t.tag === "UKR" ? "its" : "its"} military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}, so no % or marks there, and it isn't counted when other games are compared.</div>` : ""}
+    ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
+    <details style="margin:4px 0 10px"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
+    <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div></details>`;
+}
+
 function renderProductionPanel(t) {
   let html = `<h2>Production</h2>`;
+  html += renderIcScore(t);
   if (!t.productionSnapshots.length) { html += `<div class="empty">No production data found.</div>`; return html; }
 
-  html += `<div class="sub">Notable changes</div>`;
-  html += renderProductionNotable(buildProductionInsights(t));
+  html += `<details style="margin-bottom:10px"><summary class="sub" style="cursor:pointer">Notable changes</summary>${renderProductionNotable(buildProductionInsights(t))}</details>`;
 
   const lastIdx = t.productionSnapshots.length - 1;
   const idx = productionSliderIndex === null ? lastIdx : Math.min(Math.max(productionSliderIndex, 0), lastIdx);
@@ -2743,18 +2860,17 @@ function renderMain() {
 
 // ---------- Wiring ----------
 
-const dz = el("dropzone");
+// .hoi4 files can be dropped anywhere on the page.
+const dz = document.body;
 dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag"); });
-dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+dz.addEventListener("dragleave", (e) => { if (!e.relatedTarget) dz.classList.remove("drag"); });
 dz.addEventListener("drop", (e) => {
   e.preventDefault();
   dz.classList.remove("drag");
   handleFiles(e.dataTransfer.files);
 });
 
-el("btnPickFiles").onclick = () => el("fileInput").click();
 el("btnPickFolder").onclick = () => el("folderInput").click();
-el("fileInput").onchange = (e) => handleFiles(e.target.files);
 el("folderInput").onchange = (e) => handleFiles(e.target.files);
 
 el("btnSaveCache").onclick = saveCache;

@@ -463,7 +463,80 @@ function buildAllTimelines(saves, tags) {
 	return { saves: sorted.map((s) => ({ date: s.date, dateSortKey: s.dateSortKey, gameUniqueId: s.gameUniqueId })), countries: out };
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines };
+// ---- IC built, for the "good build" stars ----
+// The save doesn't keep a running total of what was produced, but every production line stores
+// its current output (speed, IC per day). Saves are about a month apart, so the total is estimated
+// as each save's output held until the next save (and from Jan 1 1936 until the first one).
+// Military lines (land/air), naval lines and ship refits all count: refits keep dockyards busy too.
+// The IC score dates that get compared between games (the end-of-game one isn't: games end at
+// very different times). Sep 1 1939 = invasion of Poland; Sep 14 1941 = halfway between
+// Barbarossa (Jun 22) and Pearl Harbor (Dec 7).
+const IC_SCORE_DATES = ["1939.9.1.1", "1941.9.14.1", "1943.1.1.1"];
+
+function dayNumber(dateStr) {
+	const [y, m, d] = dateStr.split(".").map(Number);
+	return Date.UTC(y, m - 1, d) / 86400000;
+}
+
+const IC_LINE_KEYS = ["military_lines", "naval_lines", "ship_refit_lines"];
+
+function icPerDay(save, tag, keys = IC_LINE_KEYS) {
+	const c = save.countries[tag];
+	const lines = (c && c.production) || {};
+	let sum = 0;
+	for (const key of keys) for (const l of lines[key] || []) sum += l.speed || 0;
+	return sum;
+}
+
+// Whether the country was still in the game at dateStr: it has some output in its last save on or
+// before that date or in any later one. A capitulated or annexed country's total just freezes, so its
+// score there means nothing; a country that only stalls for a month or two (lost territory) still counts.
+function icProducingAt(sortedSaves, tag, dateStr) {
+	const at = dayNumber(dateStr);
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	let from = -1;
+	for (let i = 0; i < withTag.length; i++) if (dayNumber(withTag[i].date) <= at) from = i;
+	if (from < 0) return false;
+	return withTag.slice(from).some((s) => icPerDay(s, tag) > 0);
+}
+
+// Collapsed at dateStr: lost 75% or more of the most military factories it had up to then (war
+// losses, not low output: a build starved of resources keeps its factories and takes its low score).
+// Ukraine is the front line and loses most of its factories nearly every game, so it goes with the
+// Soviet Union instead: only set aside when the Soviets are.
+const IC_COLLAPSE_LOSS = 0.75;
+function icCollapsedAt(sortedSaves, tag, dateStr) {
+	if (tag === "UKR") return sortedSaves.some((s) => s.countries.SOV) && icCollapsedAt(sortedSaves, "SOV", dateStr);
+	const at = dayNumber(dateStr);
+	const upTo = sortedSaves.filter((s) => s.countries[tag] && dayNumber(s.date) <= at);
+	if (!upTo.length) return false;
+	const mil = (s) => (s.countries[tag].factories && s.countries[tag].factories.mil) || 0;
+	const peak = Math.max(...upTo.map(mil));
+	return peak > 0 && mil(upTo[upTo.length - 1]) <= peak * (1 - IC_COLLAPSE_LOSS);
+}
+
+// Estimated IC this country put into production from Jan 1 1936 up to dateStr (sortedSaves oldest first).
+function icBuiltBy(sortedSaves, tag, dateStr, keys = IC_LINE_KEYS) {
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	const at = dayNumber(dateStr);
+	let total = 0;
+	let from = dayNumber("1936.1.1.1");
+	for (let i = 0; i < withTag.length && from < at; i++) {
+		const until = Math.min(at, i + 1 < withTag.length ? dayNumber(withTag[i + 1].date) : at);
+		if (until > from) total += icPerDay(withTag[i], tag, keys) * (until - from);
+		from = Math.max(from, until);
+	}
+	return total;
+}
+
+// [total, military factories, dockyards incl. refits] built by dateStr.
+function icSplitBy(sortedSaves, tag, dateStr) {
+	const mil = icBuiltBy(sortedSaves, tag, dateStr, ["military_lines"]);
+	const dock = icBuiltBy(sortedSaves, tag, dateStr, ["naval_lines", "ship_refit_lines"]);
+	return [mil + dock, mil, dock];
+}
+
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, icProducingAt, icCollapsedAt, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;

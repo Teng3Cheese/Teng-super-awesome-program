@@ -368,6 +368,8 @@ function parseProductionLine(body) {
 		requested_factories: num(/requested_factories=([\d.]+)/),
 		produced: num(/produced=([\d.]+)/),
 		cost: num(/cost=([\d.]+)/),
+		// IC per day this line is putting out right now (factories, efficiency and bonuses included).
+		speed: num(/(?:^|\s)speed=([\d.]+)/),
 		equipment_id: (() => {
 			const v = firstMatch(/equipment_variant_index=\{\s*id=(\d+)\s+type=(\d+)\s*\}/, body);
 			return v === undefined ? null : Number(v);
