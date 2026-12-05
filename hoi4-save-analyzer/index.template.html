@@ -255,6 +255,7 @@ const TAGS = [
 const TAG_NAMES = Object.fromEntries(TAGS);
 
 let loadedSaves = [];     // array of parseSave() results
+let gameMioTraits = null;  // same, for its MIO upgrade trees
 let gameFocusTrees = null; // a baked game's own focus trees (as they were that day), else null
 let timelines = null;     // buildAllTimelines() result
 let advisorRoster = new Map(); // characterId -> {name, slot, ideaToken, cost}, built once per batch
@@ -429,6 +430,8 @@ async function handleFiles(fileList) {
 
   loadedSaves = results.filter(Boolean);
   gameFocusTrees = null;
+  gameMioTraits = null;
+  fittingMioTraits = null;
   focusNameIndex = null;
   el("progressLabel").textContent = `Parsed ${done} / ${files.length}.`;
   setTimeout(() => { el("progressWrap").style.display = "none"; }, 800);
@@ -481,7 +484,7 @@ function fmtRealDate(ms) {
 }
 
 function saveCache() {
-  const payload = { version: 3, savedAt: new Date().toISOString(), saves: loadedSaves, advisorRoster: [...advisorRoster.entries()], equipmentRoster: [...equipmentRoster.entries()], focusTrees: gameFocusTrees || undefined };
+  const payload = { version: 3, savedAt: new Date().toISOString(), saves: loadedSaves, advisorRoster: [...advisorRoster.entries()], equipmentRoster: [...equipmentRoster.entries()], focusTrees: gameFocusTrees || undefined, mioTraits: gameMioTraits || undefined };
   const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -511,8 +514,41 @@ function focusTrees() {
   return gameFocusTrees ? { ...window.FOCUS_TREES, ...gameFocusTrees } : (window.FOCUS_TREES || {});
 }
 
+// MIO upgrade trees: the loaded game's own if it has them. Otherwise the mod's current ones or the
+// ones from before the November 2026 MIO rework, whichever has more of the MIOs and upgrades
+// actually found in the loaded saves.
+let fittingMioTraits = null;
+function mioTraits() {
+  if (gameMioTraits) return gameMioTraits;
+  if (!fittingMioTraits) {
+    const picks = new Map();
+    for (const save of loadedSaves) {
+      for (const c of Object.values(save.countries || {})) {
+        for (const org of (c && c.mios) || []) {
+          if (!picks.has(org.id)) picks.set(org.id, new Set());
+          for (const id of org.traits || []) picks.get(org.id).add(id);
+        }
+      }
+    }
+    const score = (data) => {
+      let n = 0;
+      for (const [orgId, ids] of picks) {
+        const tree = data.orgTrees[orgId];
+        if (!tree || !tree.length) continue;
+        n++;
+        for (const node of tree) if (ids.has(node.id)) n++;
+      }
+      return n;
+    };
+    fittingMioTraits = score(window.MIO_TRAITS_OLD) > score(window.MIO_TRAITS) ? window.MIO_TRAITS_OLD : window.MIO_TRAITS;
+  }
+  return fittingMioTraits;
+}
+
 function applyAnalysis(payload) {
   gameFocusTrees = payload.focusTrees || null;
+  gameMioTraits = payload.mioTraits || null;
+  fittingMioTraits = null;
   focusNameIndex = null;
   loadedSaves = payload.saves || [];
   advisorRoster = new Map(payload.advisorRoster || []);
@@ -1176,14 +1212,27 @@ function wrapFocusLabel(name, maxWidth, bold) {
   return words.length ? [clip(first), clip(words.join(" "))] : [clip(first)];
 }
 
+// The stretches of time a country spent on each focus tree, as { treeId, fromDate, toDate }.
+// Some countries switch tree mid-game (France: french_focus until capitulation, then
+// free_french_focus, sometimes back again). A tree nothing was ever done in is left out.
+function usedFocusEras(t) {
+  const touched = new Set(t.completedFocuses);
+  for (const e of t.focusEvents) touched.add(e.id);
+  if (t.currentFocus) touched.add(t.currentFocus.id);
+  return (t.focusTreeEras || []).filter(e => {
+    const tree = focusTrees()[e.treeId];
+    return tree && (tree.focuses || []).some(f => touched.has(f.id));
+  });
+}
+
 function renderFocusMapPanel(t, tag) {
-  const eras = t.focusTreeEras || [];
+  const eras = usedFocusEras(t);
   // Some countries switch their active focus tree mid-game (e.g. France: french_focus
   // until capitulation, then free_french_focus) — default to the most recent era, but let
   // the user flip back to see an earlier one.
   const treeId = (selectedFocusEraTreeId && eras.some(e => e.treeId === selectedFocusEraTreeId))
     ? selectedFocusEraTreeId
-    : t.focusTreeId;
+    : (eras.length ? eras[eras.length - 1].treeId : t.focusTreeId);
   const isLatestEra = treeId === t.focusTreeId;
 
   let eraPicker = "";
@@ -1210,8 +1259,22 @@ function renderFocusMapPanel(t, tag) {
   const current = isLatestEra ? t.currentFocus : null;
   // t.completedFocuses is already in true chronological order (see completionRankHue's
   // comment) — rank within it, not raw date, drives the gradient.
-  const completionRank = new Map(t.completedFocuses.map((id, i) => [id, i]));
-  const maxRank = Math.max(0, t.completedFocuses.length - 1);
+  // Focuses the player didn't do themselves don't count: no number, no colour, so the order only
+  // shows what they actually picked. Either an advisor did it (Germany's inner circle), or another
+  // focus finished it: both completed at the same moment, the giver first.
+  const autoIds = new Map(focuses.filter(f => f.auto).map(f => [f.id, "done by an advisor"]));
+  const doneOrder = new Map(t.completedFocuses.map((id, i) => [id, i]));
+  for (const giver of focuses) {
+    for (const id of giver.completes || []) {
+      if (doneOrder.has(giver.id) && doneOrder.get(id) > doneOrder.get(giver.id) && t.completedFocusDates[id] === t.completedFocusDates[giver.id]) {
+        autoIds.set(id, "completed by " + giver.name);
+      }
+    }
+  }
+  const picked = t.completedFocuses.filter(id => !autoIds.has(id));
+  const autoDone = completed.size - picked.length;
+  const completionRank = new Map(picked.map((id, i) => [id, i]));
+  const maxRank = Math.max(0, picked.length - 1);
 
   // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
   // to be half a box (plus gap) wide. Same shapes as in-game, just narrower.
@@ -1246,7 +1309,10 @@ function renderFocusMapPanel(t, tag) {
     const isDone = completed.has(f.id);
     const isCurrent = current && current.id === f.id;
     let fill = "#2a2f3a", stroke = "#454d5e", textColor = "#9098ab";
-    if (isDone) {
+    const isAuto = isDone && autoIds.has(f.id);
+    if (isAuto) {
+      fill = "#333946"; stroke = "#8b94a8"; textColor = "#c5cbd8";
+    } else if (isDone) {
       const hue = completionRankHue(completionRank.get(f.id) ?? 0, maxRank);
       fill = `hsl(${hue}, 35%, 16%)`; stroke = `hsl(${hue}, 55%, 55%)`; textColor = `hsl(${hue}, 60%, 78%)`;
     }
@@ -1256,19 +1322,23 @@ function renderFocusMapPanel(t, tag) {
     const labelY = lines.length > 1 ? 12 : 16, noteY = lines.length > 1 ? 34 : 30;
     // "#N" = the Nth focus this country actually completed, in chronological order — same
     // order the color gradient above is keyed on, so the number and the color always agree.
-    const rank = isDone ? completionRank.get(f.id) : null;
+    const rank = isDone && !isAuto ? completionRank.get(f.id) : null;
     // Per the user, the ORDER number matters more at a glance than the exact date — rendered
     // bigger/bold via its own tspan, with the date shrunk down next to it, rather than both
     // the same size (see svgRankDateLabel).
     const hasDate = isDone && t.completedFocusDates[f.id];
-    const dateNotePlain = hasDate
+    const dateNotePlain = isAuto
+      ? `auto${hasDate ? " · " + fmtDate(t.completedFocusDates[f.id]) : ""}`
+      : hasDate
       ? `#${rank + 1} · ${fmtDate(t.completedFocusDates[f.id])}`
       : (isCurrent ? `progress ${current.progress ?? "?"}` : "");
-    const dateNoteSvg = hasDate
+    const dateNoteSvg = isAuto
+      ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 7, color: textColor, anchor: "middle" })
+      : hasDate
       ? svgRankDateLabel(x + NODE_W / 2, y + noteY, rank + 1, fmtDate(t.completedFocusDates[f.id]), textColor)
       : (isCurrent ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 8, color: textColor, anchor: "middle" }) : "");
     nodes += `<g class="focusNode">
-      <title>${escapeXML(f.name)} (${f.id})\nCost: ${f.cost * 7}d${dateNotePlain ? "\n" + escapeXML(dateNotePlain) : ""}</title>
+      <title>${escapeXML(f.name)} (${f.id})\nCost: ${f.cost * 7}d${dateNotePlain ? "\n" + escapeXML(dateNotePlain) : ""}${isAuto ? "\n" + escapeXML(autoIds.get(f.id)) : ""}</title>
       <rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${isCurrent || isDone ? 2 : 1.5}"/>
       ${lines.map((line, i) => `<text x="${x + NODE_W/2}" y="${y + labelY + i * 10}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${bold ? 600 : 400}">${escapeXML(line)}</text>`).join("")}
       ${dateNoteSvg}
@@ -1282,8 +1352,13 @@ function renderFocusMapPanel(t, tag) {
     <button class="btn" style="float:right; font-size:11px; padding:3px 9px;" onclick="exportCountryPosterPNG('${tag}')">Export Full Poster</button>
   </h2>
     ${eraPicker}
-    <div class="sub">${focuses.length} focuses (disabled branches already removed) · ${completed.size} completed${current ? ` · currently: ${escapeXML(byId.get(current.id)?.name || prettifyToken(current.id))}` : ""} · completed focuses run a full rainbow by the order they were actually taken: <span style="color:hsl(250,60%,60%)">blue-violet</span> <span style="color:hsl(210,60%,60%)">blue</span> <span style="color:hsl(180,60%,55%)">cyan</span> <span style="color:hsl(120,55%,50%)">green</span> <span style="color:hsl(60,60%,55%)">yellow</span> <span style="color:hsl(0,65%,60%)">red</span> (1st → last), <span style="color:#ffd699">amber</span> = in progress, not-yet-taken focuses stay grey · hover a box for details</div>
+    <div class="sub">${focuses.length} focuses (disabled branches already removed) · ${picked.length} completed${autoDone ? ` (+${autoDone} done automatically, light grey)` : ""}${current ? ` · currently: ${escapeXML(byId.get(current.id)?.name || prettifyToken(current.id))}` : ""} · completed focuses run a full rainbow by the order they were actually taken: <span style="color:hsl(250,60%,60%)">blue-violet</span> <span style="color:hsl(210,60%,60%)">blue</span> <span style="color:hsl(180,60%,55%)">cyan</span> <span style="color:hsl(120,55%,50%)">green</span> <span style="color:hsl(60,60%,55%)">yellow</span> <span style="color:hsl(0,65%,60%)">red</span> (1st → last), <span style="color:#ffd699">amber</span> = in progress, not-yet-taken focuses stay grey · hover a box for details</div>
     <div style="overflow:auto; max-height:520px; border:1px solid var(--border); border-radius:6px;">${svg}</div>`;
+}
+
+// A focus by its in-game name, with the internal id on hover.
+function focusNameCell(id) {
+  return `<span title="${escapeXML(id)}">${escapeXML(focusDisplayName(id) || prettifyToken(id))}</span>`;
 }
 
 function renderFocusPanel(t) {
@@ -1299,14 +1374,14 @@ function renderFocusPanel(t) {
     html += `<div class="empty">No focus data found for this country.</div>`;
   }
   for (const e of baseline) {
-    html += `<div class="focusItem baseline"><div class="date">before</div><div class="name">${e.id}</div></div>`;
+    html += `<div class="focusItem baseline"><div class="date">before</div><div class="name">${focusNameCell(e.id)}</div></div>`;
   }
   for (const e of rest) {
     if (e.kind === "completed") {
-      html += `<div class="focusItem"><div class="date">${fmtDate(e.date)}</div><div class="name">✓ ${e.id}</div></div>`;
+      html += `<div class="focusItem"><div class="date">${fmtDate(e.date)}</div><div class="name">✓ ${focusNameCell(e.id)}</div></div>`;
     } else {
       const range = e.fromDate === e.toDate ? fmtDate(e.fromDate) : `${fmtDate(e.fromDate)} → ${fmtDate(e.toDate)}`;
-      html += `<div class="focusItem inprogress"><div class="date">${range}</div><div class="name">▶ ${e.id} (progress ${e.fromProgress ?? "?"}${e.toProgress!==e.fromProgress ? " → "+e.toProgress : ""})</div></div>`;
+      html += `<div class="focusItem inprogress"><div class="date">${range}</div><div class="name">▶ ${focusNameCell(e.id)} (progress ${e.fromProgress ?? "?"}${e.toProgress!==e.fromProgress ? " → "+e.toProgress : ""})</div></div>`;
     }
   }
   html += `</div>`;
@@ -1772,6 +1847,7 @@ function bonusSourceLabel(s) {
   }
   if (s.type === "decision") return `${prettifyToken(s.id.replace(/_decision$/, ""))} (decision)`;
   if (s.type === "event") return `event ${s.id}`;
+  if (s.type === "special_project") return `${prettifyToken(s.id.replace(/^sp_/, ""))} (special project)`;
   if (s.type === "history") return "starting bonus";
   return prettifyToken(s.id);
 }
@@ -1862,10 +1938,25 @@ function daysBetween(a, b) {
 function techGrantSource(id, t) {
   const grants = (window.TECH_GRANTS || {})[id];
   if (!grants) return null;
-  const { focuses } = countryResearchCtx(t);
+  const { focuses, doctrines } = countryResearchCtx(t);
   const own = new RegExp(`^(TPMP_)?${t.tag}[_.]`);
-  const hit = grants.find((g) => (g.type === "focus" ? focuses.has(g.id) : g.type !== "history" && own.test(g.id)));
+  const hit =
+    grants.find((g) => {
+      if (g.type === "focus") return focuses.has(g.id);
+      if (g.type === "doctrine") return doctrines.has(g.id);
+      return g.type !== "history" && own.test(g.id);
+    }) ||
+    // The analyser doesn't track special projects, so this is only the best guess left.
+    grants.find((g) => g.type === "special_project");
   return hit ? bonusSourceLabel(hit) : null;
+}
+
+// Certain proof a tech was handed over even when we can't say by what: it has no research cost
+// (can't be slotted at all), or it finished at an hour other than 1. Research only ever completes
+// on the daily tick: all 13,336 techs seen in a slot across the 9 baked games finished at hour 1.
+function techWasHandedOver(tech) {
+  const hour = (tech.date || "").split(".")[3];
+  return (hour !== undefined && hour !== "1") || (!!window.TECH_COSTS && !(tech.id in window.TECH_COSTS));
 }
 
 function renderResearchPanel(t) {
@@ -1880,7 +1971,7 @@ function renderResearchPanel(t) {
   // ---- Finished research: one row per tech, classified by how it got started ----
   // slotted:  seen entering a slot between two loaded saves -> exact-ish slot date
   // before:   already in a slot in the first loaded save, or finished before it
-  // granted:  never in a slot, and a focus/decision this country took grants it
+  // granted:  never in a slot, and either something this country has grants it or it can't have been researched
   // between:  never seen in a slot, finished after tracking began — researched entirely
   //           between two saves (or granted by something we can't detect)
   const rows = t.researchTimeline.map((tech) => {
@@ -1892,7 +1983,7 @@ function renderResearchPanel(t) {
       sortKey = HOI4Parser.dateSortKey(slot);
     } else if (seen[tech.id]) {
       kind = "before";
-    } else if ((grant = techGrantSource(tech.id, t))) {
+    } else if ((grant = techGrantSource(tech.id, t)) || techWasHandedOver(tech)) {
       kind = "granted";
     } else if (HOI4Parser.dateSortKey(tech.date) < trackingFromKey) {
       kind = "before";
@@ -2353,7 +2444,7 @@ function renderMIOEvents(events) {
   if (!events.length) return `<div class="empty">No MIO changes detected.</div>`;
   let html = `<div class="scroll" style="max-height:180px;">`;
   for (const e of events) {
-    const orgName = prettifyToken(e.orgId);
+    const orgName = mioOrgName(e.orgId);
     let badge, text;
     if (e.kind === "established_before_tracking") {
       badge = `<span class="badge dec">BASELINE</span>`;
@@ -2366,9 +2457,9 @@ function renderMIOEvents(events) {
       text = `${escapeXML(orgName)} — now level ${e.to}`;
     } else if (e.kind === "policy_changed") {
       badge = `<span class="badge dec">POLICY</span>`;
-      text = `${escapeXML(orgName)} — ${escapeXML(prettifyToken(e.policy))}`;
+      text = `${escapeXML(orgName)} — ${escapeXML(mioPolicyName(e.policy))}`;
     } else if (e.kind === "upgrade_unlocked") {
-      const orgTree = window.MIO_TRAITS && window.MIO_TRAITS.orgTrees[e.orgId];
+      const orgTree = mioTraits().orgTrees[e.orgId];
       const traitInfo = orgTree && orgTree.find((n) => n.id === e.trait);
       badge = `<span class="badge add">UPGRADE</span>`;
       text = `${escapeXML(orgName)} — ${escapeXML(traitInfo ? traitInfo.name : prettifyToken(e.trait))}`;
@@ -2390,8 +2481,16 @@ function renderMIOEvents(events) {
 // with edges to each node's any_parent(s), unlocked nodes highlighted and dated from mioEvents
 // (an upgrade_unlocked event per node the first save it appears in — undated/"before tracking"
 // if it was already unlocked in the very first loaded save).
+function mioOrgName(id) {
+  const info = mioTraits().orgs[id];
+  return (info && info.name) || prettifyToken(id);
+}
+function mioPolicyName(id) {
+  return (mioTraits().policies || {})[id] || prettifyToken(id);
+}
+
 function renderMIOTree(org, t) {
-  const MT = window.MIO_TRAITS;
+  const MT = mioTraits();
   // Each org's tree is resolved independently at build time (include chains + per-org overrides
   // already flattened in — see extract-mio-traits.js), so this is just that org's own node list,
   // never a shared/deduplicated-across-orgs lookup.
@@ -2461,20 +2560,21 @@ function renderMIOTree(org, t) {
       const hue = rank !== undefined ? completionRankHue(rank, maxRank) : 120;
       fill = `hsl(${hue}, 35%, 16%)`; stroke = `hsl(${hue}, 55%, 55%)`; textColor = `hsl(${hue}, 60%, 78%)`;
     }
-    const label = escapeXML(n.name.length > 20 ? n.name.slice(0, 19) + "…" : n.name);
+    const lines = wrapFocusLabel(n.name, NODE_W - 6, isUnlocked);
+    const labelY = lines.length > 1 ? 11 : 14, noteY = lines.length > 1 ? 30 : 27;
     // Per the user, the order number matters more than the exact date — bigger/bold tspan via
     // svgRankDateLabel (same treatment as the focus map), sized down slightly from the focus
     // tree's version since this node box is smaller (NODE_H 34 vs 40).
     const hasRank = isUnlocked && rank !== undefined;
     const dateNotePlain = date ? (hasRank ? `#${rank + 1} · ` : "") + fmtDate(date) : (isUnlocked ? (hasRank ? `#${rank + 1} · ` : "") + "before tracking" : "");
     const dateNoteSvg = !dateNotePlain ? "" : hasRank
-      ? svgRankDateLabel(x + NODE_W / 2, y + 27, rank + 1, date ? fmtDate(date) : "before tracking", textColor, { rankSize: 9, dateSize: 6.5 })
-      : svgText(x + NODE_W / 2, y + 27, dateNotePlain, { size: 7.5, color: textColor, anchor: "middle" });
+      ? svgRankDateLabel(x + NODE_W / 2, y + noteY, rank + 1, date ? fmtDate(date) : "before tracking", textColor, { rankSize: 9, dateSize: 6.5 })
+      : svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 7.5, color: textColor, anchor: "middle" });
     const titleDate = date ? `\nUnlocked ${fmtDate(date)} (#${rank + 1} of ${rankOrder.length})` : (isUnlocked ? `\nUnlocked before this dataset started (#${rank + 1} of ${rankOrder.length})` : "\nNot yet unlocked");
     boxes += `<g>
       <title>${escapeXML(n.name + titleDate)}</title>
       <rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${isUnlocked ? 2 : 1.5}"/>
-      <text x="${x + NODE_W / 2}" y="${y + 14}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${isUnlocked ? 600 : 400}">${label}</text>
+      ${lines.map((line, i) => `<text x="${x + NODE_W / 2}" y="${y + labelY + i * 9}" text-anchor="middle" font-size="9" fill="${textColor}" font-weight="${isUnlocked ? 600 : 400}">${escapeXML(line)}</text>`).join("")}
       ${dateNoteSvg}
     </g>`;
   }
@@ -2494,12 +2594,12 @@ function renderMIOPanel(t) {
   html += `<div class="sub">Changes</div>`;
   html += renderMIOEvents(t.mioEvents || []);
 
-  const orgInfo = window.MIO_TRAITS && window.MIO_TRAITS.orgs;
+  const orgInfo = mioTraits().orgs;
   html += `<div class="scroll">`;
   for (const org of [...mios].sort((a, b) => b.size - a.size)) {
-    const policyLabel = org.policy ? escapeXML(prettifyToken(org.policy)) : `<span style="color:var(--muted)">None chosen</span>`;
+    const policyLabel = org.policy ? escapeXML(mioPolicyName(org.policy)) : `<span style="color:var(--muted)">None chosen</span>`;
     const info = orgInfo && orgInfo[org.id];
-    const orgName = (info && info.name) || prettifyToken(org.id);
+    const orgName = mioOrgName(org.id);
     // A country-specific org (e.g. ENG_supermarine_organization) rarely says what TYPE of
     // designer it is in its own name — that comes from whichever archetype it `include`s
     // (e.g. "High Agility Fighter Aircraft Designer"), shown here so it's not just a bare name.
@@ -2676,6 +2776,7 @@ initGamePicker();
 <script>window.COUNTRY_COLORS = /*__COUNTRY_COLORS__*/;</script>
 <script>window.DOCTRINES = /*__DOCTRINES__*/;</script>
 <script>window.MIO_TRAITS = /*__MIO_TRAITS__*/;</script>
+<script>window.MIO_TRAITS_OLD = /*__MIO_TRAITS_OLD__*/;</script>
 <script>window.ADVISOR_TRAITS = /*__ADVISOR_TRAITS__*/;</script>
 <script>window.STATE_NAMES = /*__STATE_NAMES__*/;</script>
 <script>/*__PARSER_SOURCE__*/</script>

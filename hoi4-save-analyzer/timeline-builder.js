@@ -195,6 +195,11 @@ function buildCountryTimeline(saves, tag) {
 				for (const id of currentInProgressIds) {
 					if (!prevInProgressIds.has(id) && !(id in researchStartDate)) researchStartDate[id] = date;
 				}
+				// Slotted and pulled out again between two saves: only ever seen paused, but it was
+				// still started in this window, not before tracking.
+				for (const x of c.technology.inProgress) {
+					if (!(x.id in researchSeenInProgress) && !(x.id in researchStartDate)) researchStartDate[x.id] = date;
+				}
 				for (const x of c.technology.inProgress) {
 					if (x.slotted === false && prevInProgressIds.has(x.id)) researchPauseDate[x.id] = date;
 				}

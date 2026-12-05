@@ -32,6 +32,7 @@
 const fs = require("fs");
 const path = require("path");
 const { walkAndCapture, skipValue, TARGET_TAGS } = require("./parser.js");
+const { createNamer } = require("./localisation.js");
 
 const TARGET_TAG_SET = new Set(TARGET_TAGS);
 
@@ -65,21 +66,10 @@ function stripComments(text) {
 	return lines.join("\n");
 }
 
-function loadLocalisation(dirs) {
-	const map = new Map();
-	for (const dir of dirs) {
-		if (!fs.existsSync(dir)) continue;
-		for (const file of fs.readdirSync(dir)) {
-			if (!file.endsWith(".yml")) continue;
-			const text = fs.readFileSync(path.join(dir, file), "utf8");
-			const re = /^\s*([A-Za-z0-9_.\-]+):\d*\s*"(.*)"\s*$/gm;
-			let m;
-			while ((m = re.exec(text)) !== null) {
-				map.set(m[1], m[2]);
-			}
-		}
-	}
-	return map;
+// Files can define numbers at the top (@name = 20) and use them further down (cost = @name).
+function fillConstants(text) {
+	const values = new Map([...text.matchAll(/^[ 	]*@([A-Za-z0-9_]+)[ 	]*=[ 	]*(-?[0-9.]+)/gm)].map((m) => [m[1], m[2]]));
+	return text.replace(/(=[ 	]*)@([A-Za-z0-9_]+)/g, (all, eq, name) => (values.has(name) ? eq + values.get(name) : all));
 }
 
 // Finds every `<keyword> = { ... }` occurrence in `text` (word-boundaried, so searching for
@@ -103,7 +93,7 @@ function parseFocusBody(id, body) {
 	const relTo = (/relative_position_id\s*=\s*([A-Za-z0-9_]+)/.exec(body) || [])[1] || null;
 	const cost = Number((/(?:^|\n)\s*cost\s*=\s*([\d.]+)/.exec(body) || [])[1] || 10);
 	const icon = (/(?:^|\n)\s*icon\s*=\s*([A-Za-z0-9_]+)/.exec(body) || [])[1] || null;
-	const fields = walkAndCapture(body, (k) => ["prerequisite", "mutually_exclusive", "allow_branch"].includes(k));
+	const fields = walkAndCapture(body, (k) => ["prerequisite", "mutually_exclusive", "allow_branch", "text", "text_icon"].includes(k));
 	const prereqGroups = (fields.get("prerequisite") || []).map((g) =>
 		[...g.matchAll(/focus\s*=\s*([A-Za-z0-9_]+)/g)].map((m) => m[1])
 	).filter((g) => g.length);
@@ -115,13 +105,20 @@ function parseFocusBody(id, body) {
 	// above for specific branches that are unpickable for other reasons.)
 	const disabledDirectly = (fields.get("allow_branch") || []).some((b) => /(?:^|\n)\s*always\s*=\s*no/.test(b))
 		|| id in MANUAL_DISABLED_FOCUSES;
-	return { id, x, y, relTo, cost, icon, prereqGroups, mutex, disabledDirectly };
+	// Optional: the localisation key to take the name from, when it isn't the focus id itself.
+	const nameKey = (fields.get("text") || [])[0] || id;
+	// Germany's inner circle: the player picks a Reichsleiter, then that advisor does the focuses
+	// below on their own. The game marks those with their own title style.
+	const auto = (fields.get("text_icon") || []).some((v) => v.trim() === "GER_inner_circle_focus_style");
+	// Other focuses this one finishes for free as (part of) its reward.
+	const completes = [...new Set([...body.matchAll(/(?:^|[^A-Za-z_])complete_national_focus[ \t]*=[ \t]*([A-Za-z0-9_]+)/g)].map((m) => m[1]))];
+	return { id, nameKey, x, y, relTo, cost, icon, prereqGroups, mutex, disabledDirectly, ...(auto && { auto }), ...(completes.length && { completes }) };
 }
 
 // A file can contain more than one `focus_tree = { ... }` block (rare, but seen in some
 // shared-branch files), so this returns an array, not a single tree.
 function extractFocusTrees(filePath) {
-	const raw = stripComments(fs.readFileSync(filePath, "utf8"));
+	const raw = fillConstants(stripComments(fs.readFileSync(filePath, "utf8")));
 	const trees = [];
 	for (const treeBlock of findKeywordBlocks(raw, "focus_tree")) {
 		const treeBody = treeBlock.body;
@@ -235,7 +232,7 @@ function mergeManchuriaSharedFocuses(tree, treeId, focusDir) {
 	const filePath = path.join(focusDir, spec.file);
 	if (!fs.existsSync(filePath)) return 0;
 
-	const raw = stripComments(fs.readFileSync(filePath, "utf8"));
+	const raw = fillConstants(stripComments(fs.readFileSync(filePath, "utf8")));
 	const shared = new Map();
 	for (const block of findKeywordBlocks(raw, "shared_focus")) {
 		const id = (/(?:^|\n)\s*id\s*=\s*([A-Za-z0-9_]+)/.exec(block.body) || [])[1];
@@ -297,14 +294,10 @@ function main() {
 		process.exit(1);
 	}
 
-	const loc = loadLocalisation([
-		path.join(gameDir, "localisation", "english"),
-		path.join(modDir, "localisation", "english"),
-	]);
-	console.log(`Loaded ${loc.size} localisation keys.`);
+	const nameOf = createNamer(gameDir, modDir);
 
 	const prettify = (id) =>
-		id.replace(/_focus$/, "").replace(/^[A-Z]+_/, "").replace(/_/g, " ")
+		id.replace(/_focus(_[a-z]+)?$/, "").replace(/^(?:[a-z]+_)?[A-Z]{3}_/, "").replace(/^TPMP_([A-Z]{3}_)?/, "").replace(/_/g, " ")
 			.replace(/\b\w/g, (c) => c.toUpperCase());
 
 	const focusDir = path.join(modDir, "common", "national_focus");
@@ -342,11 +335,10 @@ function main() {
 			computeDepths(survivors);
 
 			for (const f of survivors) {
-				const locName = loc.get(f.id);
-				// Some loc entries use HOI4's dynamic-text macros (e.g. "[Root.GetName]")
-				// which need the game's scripting engine to resolve — we can't evaluate
-				// those, so fall back to a prettified id rather than showing raw syntax.
-				f.name = locName && !locName.includes("[") && !locName.includes("$") ? locName : prettify(f.id);
+				// The tidied-up id is only a last resort, for names the game has no text for (or that
+				// can't be worked out without running the game).
+				f.name = nameOf(f.nameKey, { id: f.id, tag: tree.associatedTags.find((t) => TARGET_TAG_SET.has(t)) }) || prettify(f.id);
+				delete f.nameKey;
 				delete f.disabledDirectly;
 			}
 

@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const HOI4Parser = require("./parser.js");
-const { focusTreesForGame } = require("./game-trees.js");
+const { modDataForGame } = require("./game-trees.js");
 
 const folder = process.argv[2];
 if (!folder) {
@@ -68,6 +68,14 @@ saves.sort((a, b) => a.dateSortKey - b.dateSortKey || a.fileLastModified - b.fil
 
 const games = {};
 for (const s of saves) (games[s.gameUniqueId] ??= []).push(s.fileName);
+// A stray save or two from another game (e.g. a lobby that got restarted) is left out.
+const biggest = Math.max(...Object.values(games).map((n) => n.length));
+for (const [g, names] of Object.entries(games)) {
+	if (names.length > 3 || names.length === biggest) continue;
+	console.log(`skipped ${names.join(", ")}: from a different game`);
+	for (let k = saves.length - 1; k >= 0; k--) if (saves[k].gameUniqueId === g) saves.splice(k, 1);
+	delete games[g];
+}
 if (Object.keys(games).length > 1) {
 	console.log("WARNING: saves from several different games in this folder:");
 	for (const [g, names] of Object.entries(games)) console.log(`  ${g}: ${names.length} save(s), e.g. ${names.slice(0, 3).join(", ")}`);
@@ -78,11 +86,12 @@ const payload = {
 	advisorRoster: [...roster.advisors.entries()], equipmentRoster: [...roster.equipment.entries()],
 };
 try {
-	const { trees, missing } = focusTreesForGame(saves);
-	payload.focusTrees = trees;
-	if (missing.length) console.log("WARNING: not in the mod's focus trees from that day:", missing.join(", "));
+	const { focusTrees, mioTraits, missing } = modDataForGame(saves);
+	payload.focusTrees = focusTrees;
+	payload.mioTraits = mioTraits;
+	if (missing.length) console.log("WARNING: not found in any mod version from around that day:", missing.join(", "));
 } catch (err) {
-	console.log("WARNING: couldn't get the focus trees from that day, the site will use the current ones:", err.message);
+	console.log("WARNING: couldn't get the focus trees and MIOs from that day, the site will use the current ones:", err.message);
 }
 const gz = zlib.gzipSync(JSON.stringify(payload), { level: 9 });
 const outDir = path.join(__dirname, "games");
@@ -94,7 +103,7 @@ const list = fs.existsSync(listPath) ? JSON.parse(fs.readFileSync(listPath, "utf
 const old = list.find((g) => g.id === id);
 const entry = {
 	id,
-	title: process.argv[3] || (old && old.title) || folderName.replace(/^d{4}-(?=dd-dd)/, ""), // 2026-07-25 -> 07-25
+	title: process.argv[3] || (old && old.title) || folderName.replace(/^[0-9]{4}-(?=[0-9]{2}-[0-9]{2}$)/, ""), // 2026-07-25 -> 07-25
 	saves: saves.length,
 	from: saves[0].date,
 	to: saves[saves.length - 1].date,

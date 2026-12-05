@@ -69,6 +69,7 @@ inline("/*__TECH_CATEGORIES__*/", techCategories);
 inline("/*__COUNTRY_COLORS__*/", countryColors);
 inline("/*__DOCTRINES__*/", doctrines);
 inline("/*__MIO_TRAITS__*/", mioTraits);
+inline("/*__MIO_TRAITS_OLD__*/", fs.readFileSync("mio-traits-pre-rework.json", "utf8"));
 inline("/*__ADVISOR_TRAITS__*/", advisorTraits);
 inline("/*__STATE_NAMES__*/", stateNames);
 

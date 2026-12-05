@@ -1,7 +1,7 @@
 // Build-time tool (Node only): reads every MIO (Military Industrial Organization) definition
 // file — generic org types plus every per-country one — and resolves each organization's FULL
-// upgrade tree (every node it can unlock, with its real position and prerequisites), through
-// TPMP's OWN localisation only (never the base game). Bakes the result to mio-traits.json.
+// upgrade tree (every node it can unlock, with its real position and prerequisites), with names
+// looked up the way the game does (see localisation.js). Bakes the result to mio-traits.json.
 //
 // Three things make this harder than a flat per-file scan:
 //  1. `include = <other org id>` — a country-specific org (e.g. GER_focke_wulf_organization)
@@ -23,27 +23,18 @@
 //     of a literal number — these are simple per-file `@name = value` assignments at the top of
 //     that file, substituted in textually before any other parsing.
 //
-// TPMP_MIO_l_english.yml only localizes a minority of trait tokens — most upgrade nodes have no
-// loc entry at all and would show their raw token in-game. Where that's the case, the display
+// Before the November 2026 MIO rework, many upgrade nodes have no loc entry at all and show their
+// raw token in-game. Where that's the case, the display
 // name is instead derived straight from the token itself (e.g.
 // generic_mio_trait_long_range_cruising -> "Long Range Cruising").
 //
 // Re-run whenever the mod's MIO organization files or localisation change:
-//   node extract-mio-traits.js "<mod folder>"
+//   node extract-mio-traits.js "<mod folder>" "<base game folder>" [output file]
+// (game-trees.js uses the output file to extract the MIOs of older versions of the mod.)
 const fs = require("fs");
 const path = require("path");
 const { walkAndCapture } = require("./parser.js");
-
-function buildLocMap(file) {
-	const map = new Map();
-	if (!fs.existsSync(file)) return map;
-	const lineRe = /^\s*([A-Za-z0-9_]+):\d*\s*"((?:[^"\\]|\\.)*)"/;
-	for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-		const m = lineRe.exec(line);
-		if (m) map.set(m[1], m[2]);
-	}
-	return map;
-}
+const { createNamer } = require("./localisation.js");
 
 // generic_mio_trait_standard_infantry_1a -> "Standard Infantry 1a", GER_mio_trait_krupp_contacts
 // -> "Krupp Contacts" — strips the generic_/<TAG>_ prefix and the mio_trait_ marker, then title-
@@ -57,9 +48,9 @@ function nameFromToken(token) {
 		.join(" ");
 }
 
-function resolveName(locMap, key, fallbackToken) {
-	if (key && locMap.has(key)) return locMap.get(key);
-	return nameFromToken(fallbackToken);
+function resolveName(nameOf, key, fallbackToken) {
+	const tag = (/^([A-Z]{3})_/.exec(fallbackToken) || [])[1];
+	return (key && nameOf(key, { id: fallbackToken, tag })) || nameFromToken(fallbackToken);
 }
 
 // Substitutes `@name` scripted-constant references with their value, using only the `@name =
@@ -156,12 +147,13 @@ function resolveCollisions(nodes) {
 
 function main() {
 	const modDir = process.argv[2];
-	if (!modDir) {
-		console.error('Usage: node extract-mio-traits.js "<mod folder>"');
+	const gameDir = process.argv[3];
+	if (!modDir || !gameDir) {
+		console.error('Usage: node extract-mio-traits.js "<mod folder>" "<base game folder>" [output file]');
 		process.exit(1);
 	}
 
-	const locMap = buildLocMap(path.join(modDir, "localisation", "english", "TPMP_MIO_l_english.yml"));
+	const nameOf = createNamer(gameDir, modDir);
 	const orgsDir = path.join(modDir, "common", "military_industrial_organization", "organizations");
 
 	const orgNames = {};
@@ -183,7 +175,7 @@ function main() {
 			const includeId = includeBodies[includeBodies.length - 1] || null;
 			// Most generic orgs have no explicit `name = X` field — the organization id itself
 			// IS the loc key in that case (e.g. TPMP_generic_standard_infantry_organization).
-			orgNames[orgId] = resolveName(locMap, orgNameKey || orgId, orgId);
+			orgNames[orgId] = resolveName(nameOf, orgNameKey || orgId, orgId);
 			if (includeId) orgIncludeOf[orgId] = includeId;
 
 			const sections = walkAndCapture(orgBody, (k) => k === "trait" || k === "add_trait" || k === "override_trait");
@@ -209,7 +201,7 @@ function main() {
 		for (const te of raw.traitEntries) {
 			nodes.set(te.token, {
 				id: te.token,
-				name: resolveName(locMap, te.nameKey, te.token),
+				name: resolveName(nameOf, te.nameKey, te.token),
 				x: te.x ?? 0,
 				y: te.y ?? 0,
 				parents: te.parents,
@@ -248,8 +240,23 @@ function main() {
 
 	const totalNodes = Object.values(orgTrees).reduce((sum, nodes) => sum + nodes.length, 0);
 	console.log(`Orgs: ${Object.keys(orgNames).length}, total resolved tree nodes (not deduplicated across orgs): ${totalNodes}`);
-	fs.writeFileSync(path.join(__dirname, "mio-traits.json"), JSON.stringify({ orgs, orgTrees }));
-	console.log("Wrote mio-traits.json");
+	// Policies are named by their own id (or an explicit name field).
+	const policies = {};
+	for (const root of [gameDir, modDir]) {
+		const dir = path.join(root, "common", "military_industrial_organization", "policies");
+		if (!fs.existsSync(dir)) continue;
+		for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".txt"))) {
+			for (const [id, bodies] of walkAndCapture(fs.readFileSync(path.join(dir, file), "utf8").replace(/#.*$/gm, ""), (k) => !k.startsWith("@"))) {
+				const key = (walkAndCapture(bodies[0], (k) => k === "name").get("name") || [])[0] || id;
+				const name = nameOf(key, { id });
+				if (name) policies[id] = name;
+			}
+		}
+	}
+
+	const outFile = process.argv[4] || path.join(__dirname, "mio-traits.json");
+	fs.writeFileSync(outFile, JSON.stringify({ orgs, orgTrees, policies }));
+	console.log(`Wrote ${outFile}`);
 }
 
 main();
