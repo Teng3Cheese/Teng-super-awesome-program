@@ -53,6 +53,9 @@
   #gamePicker button { text-align: left; }
   #gamePicker button small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
   #gamePicker button.active { border-color: var(--accent); background: #1a2230; }
+  #bestGame { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  #bestGame button { color: #ffcf4a; }
+  #bestGame button.here { opacity: .5; cursor: default; }
 
   body.drag { outline: 2px dashed var(--accent); outline-offset: -6px; }
 
@@ -588,7 +591,11 @@ async function initGamePicker() {
     btn.onclick = () => loadGame(g);
     wrap.appendChild(btn);
   }
+  const best = document.createElement("span");
+  best.id = "bestGame";
+  wrap.appendChild(best);
   wrap.style.display = "flex";
+  renderBestGame();
 }
 
 async function loadGame(g) {
@@ -637,7 +644,42 @@ function getPlayersForTag(tag) {
   return names;
 }
 
+// Right end of the game list: the selected country's ★ games (hand-picked, or automatic ones that
+// aren't switched off). Clicking one loads that game and stays on the same country.
+function starGamesFor(tag) {
+  const keep = activeGameId;
+  const out = [];
+  for (const g of bakedGames) {
+    if (!g.ic || !g.ic[tag]) continue;
+    activeGameId = g.id;
+    if (icTabMarks(tag).includes("★")) out.push(g);
+  }
+  activeGameId = keep;
+  return out;
+}
+
+function renderBestGame() {
+  const box = document.getElementById("bestGame");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!selectedTag || !timelines) return;
+  const name = escapeXML(icTagName(selectedTag));
+  const list = starGamesFor(selectedTag);
+  if (!list.length) { box.innerHTML = `No ★ ${name} game yet`; return; }
+  box.innerHTML = `★ Star ${name}:`;
+  for (const g of list) {
+    const b = document.createElement("button");
+    const here = g.id === activeGameId;
+    b.className = here ? "here" : "";
+    b.textContent = g.title;
+    b.title = here ? "This is the game you're looking at" : `Open ${g.title} on ${icTagName(selectedTag)}`;
+    if (!here) b.onclick = () => loadGame(g);
+    box.appendChild(b);
+  }
+}
+
 function renderCountryTabs() {
+  renderBestGame();
   const wrap = el("countryTabs");
   wrap.innerHTML = "";
   for (const [tag, name] of TAGS) {
