@@ -123,13 +123,13 @@ try {
 // can mark the best and worst game for each country. USA and Romania got new focus trees partway
 // through the campaign; games on the old tree are marked "pre" and left out of that.
 const REWORKED = new Set(["USA", "ROM"]);
-function icSummary(sorted, trees) {
+function icSummary(sorted, trees, dates = TimelineBuilder.IC_SCORE_DATES) {
 	const out = {};
 	const players = new Set(sorted.flatMap((s) => Object.keys(s.playerCountries || {})));
 	for (const tag of players) {
 		const lastKey = sorted[sorted.length - 1].dateSortKey;
 		const at = {};
-		for (const d of TimelineBuilder.IC_SCORE_DATES) {
+		for (const d of dates) {
 			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = TimelineBuilder.icSplitBy(sorted, tag, d).map(Math.round);
 		}
 		const entry = { at };
@@ -155,6 +155,12 @@ const outDir = path.join(__dirname, "games");
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, `${id}.json.gz`), gz);
 
+// Saves missing partway (the host lost them): IC stops at the last save before the hole, and that
+// date gets a % against every other game on the same date (worked out for them further down).
+const usableIc = TimelineBuilder.icUsableSaves(saves);
+const hole = usableIc.length < saves.length ? usableIc[usableIc.length - 1].date : null;
+const icDates = [...new Set([...TimelineBuilder.IC_SCORE_DATES, ...list.filter((g) => g.hole && g.id !== id).map((g) => g.hole), ...(hole ? [hole] : [])])];
+
 const entry = {
 	id,
 	date: (old && old.date) || folderName.replace(/^[0-9]{4}-(?=[0-9]{2}-[0-9]{2}$)/, ""),
@@ -163,7 +169,7 @@ const entry = {
 	from: saves[0].date,
 	to: saves[saves.length - 1].date,
 	played: Math.round(Math.min(...saves.map((s) => s.fileLastModified))),
-	ic: icSummary(TimelineBuilder.icUsableSaves(saves), payload.focusTrees || {}),
+	ic: icSummary(usableIc, payload.focusTrees || {}, icDates),
 	bakedAt: Date.now(),
 };
 // Hand-picked tab stars and skulls (edited in games.json) survive a re-bake.
@@ -172,6 +178,20 @@ if (old && old.ai) entry.ai = old.ai;
 // "noIc": true (by hand in games.json) keeps a game out of the IC comparison: no %, no ★/💀, and it
 // doesn't count toward other games' averages. For games from a different balance (2025: IC inflation).
 if (old && old.noIc) { entry.noIc = true; delete entry.ic; }
+// The other games' IC on the hole's date, from their baked files (they only store the usual dates).
+if (hole) {
+	entry.hole = hole;
+	for (const g of list) {
+		if (g.id === id || !g.ic || Object.values(g.ic).some((e) => hole in e.at)) continue;
+		const p = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(outDir, `${g.id}.json.gz`))));
+		const add = icSummary(TimelineBuilder.icUsableSaves([...p.saves].sort((a, b) => a.dateSortKey - b.dateSortKey)), p.focusTrees || {}, [hole]);
+		for (const [tag, e] of Object.entries(g.ic)) {
+			if (!add[tag] || !(hole in add[tag].at)) continue;
+			e.at[hole] = add[tag].at[hole];
+			if (add[tag].collapsed) e.collapsed = [...(e.collapsed || []), ...add[tag].collapsed];
+		}
+	}
+}
 const next = [...list.filter((g) => g.id !== id), entry].sort((a, b) => b.played - a.played);
 fs.writeFileSync(listPath, JSON.stringify(next, null, "\t") + "\n");
 console.log(`${entry.title}: ${saves.length} saves, ${entry.from} -> ${entry.to}, ${(gz.length / 1e6).toFixed(2)}MB -> games/${id}.json.gz`);

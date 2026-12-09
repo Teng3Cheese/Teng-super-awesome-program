@@ -2465,7 +2465,7 @@ function renderIcScore(t) {
   const collapsed = shown.filter(([, d]) => TimelineBuilder.icCollapsedAt(sorted, t.tag, d));
   const rows = shown.map(([label, d]) => {
     const vals = TimelineBuilder.icSplitBy(sorted, t.tag, d);
-    const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : "");
+    const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : d === holeAt ? icScorePct(t.tag, d, col) : "");
     const tip = (col) => `title="${fmt(vals[col])} ${IC_COL_NAMES[col]} put into production from Jan 1, 1936 to ${fmtDate(d)}${col === 0 ? " (military factories + dockyards)" : ""}"`;
     const isDown = collapsed.some(([, c]) => c === d);
     return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td></tr>`;
@@ -2473,7 +2473,7 @@ function renderIcScore(t) {
   return `<div class="sub" style="margin-top:4px"><b>IC score</b> · total IC put into production since Jan 1, 1936 (estimate)</div>
     <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military factories</th><th>Dockyards</th></tr></thead><tbody>${rows}</tbody></table>
     ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of ${t.tag === "UKR" ? "its" : "its"} military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}, so no % or marks there, and it isn't counted when other games are compared.</div>` : ""}
-    ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there.</div>` : ""}
+    ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there. The % is against other games on that same date, just for a look: no ★/💀.</div>` : ""}
     ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
     <details style="margin:4px 0 10px"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
     <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div></details>`;
