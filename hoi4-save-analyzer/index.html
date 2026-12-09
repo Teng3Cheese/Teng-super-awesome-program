@@ -58,6 +58,11 @@
   #bestGame button.here { opacity: .5; cursor: default; }
 
   body.drag { outline: 2px dashed var(--accent); outline-offset: -6px; }
+  #importBox { display: none; margin: 16px 20px; border: 2px dashed var(--border); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); }
+  #importBox.show { display: block; }
+  body.drag #importBox { border-color: var(--accent); background: #1a2230; }
+  #importBox .actions { margin-top: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  #gamePicker #importTab { font-weight: 600; }
 
   #progressWrap { margin: 0 20px 16px; display: none; }
   #progressBar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
@@ -143,7 +148,7 @@
   .chip.team { background: #1e3a2a; color: var(--good); }
   .chip.rb { background: #3a2a1e; color: var(--accent2); }
   .chip.granted { background: #2a2f4a; color: var(--accent); }
-  .notMpWarn { color: var(--bad); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .notMpWarn { color: var(--bad); font-size: 11px; font-weight: 600; }
   .conf { font-size: 9.5px; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; opacity: .85; cursor: help; white-space: nowrap; }
   .conf-likely { color: var(--good); }
   .conf-guess { color: var(--accent2); }
@@ -224,14 +229,22 @@
 
 <header>
   <h1>HOI4 Build Analyser<small>focus order · political power · research · production, per country over time</small></h1>
-  <button id="btnPickFolder" title="Load a folder of .hoi4 saves (or drag save files anywhere onto the page)">📁 Open Folder</button>
-  <input type="file" id="folderInput" webkitdirectory directory multiple />
   <button id="btnSaveCache" disabled title="Save this analysis as a JSON file">💾 Save JSON</button>
   <button id="btnLoadCache" title="Load a saved analysis JSON file">📂 Load JSON</button>
   <input type="file" id="cacheInput" accept=".json" />
 </header>
 
 <div id="gamePicker"></div>
+
+<div id="importBox">
+  Drag your <code>.hoi4</code> save files here (anywhere on the page works)
+  <div class="actions">
+    <button id="btnPickFiles">Choose files…</button>
+    <button id="btnPickFolder">Choose folder…</button>
+  </div>
+  <input type="file" id="fileInput" accept=".hoi4" multiple />
+  <input type="file" id="folderInput" webkitdirectory directory multiple />
+</div>
 
 <div id="progressWrap">
   <div id="progressBar"><div id="progressFill"></div></div>
@@ -334,10 +347,15 @@ function parseFileInWorker(w, file, withRoster) {
   });
 }
 
+let importing = false;
 async function handleFiles(fileList) {
   const files = [...fileList].filter(f => f.name.toLowerCase().endsWith(".hoi4"));
-  if (!files.length) return;
+  if (!files.length) {
+    if (fileList.length) { el("progressWrap").style.display = "block"; el("progressLabel").textContent = "No .hoi4 save files in there."; }
+    return;
+  }
   setActiveGame(null);
+  importing = true;
 
   el("progressWrap").style.display = "block";
   el("progressLabel").textContent = `Parsing 0 / ${files.length}...`;
@@ -434,7 +452,9 @@ async function handleFiles(fileList) {
   fittingMioTraits = null;
   focusNameIndex = null;
   el("progressLabel").textContent = `Parsed ${done} / ${files.length}.`;
-  setTimeout(() => { el("progressWrap").style.display = "none"; }, 800);
+  importing = false;
+  // Stays up (full) while the import box is open; otherwise it goes away.
+  setTimeout(() => { if (!el("importBox").classList.contains("show")) el("progressWrap").style.display = "none"; }, 800);
 
   onDatasetReady();
 }
@@ -452,8 +472,12 @@ function onDatasetReady() {
   // they're still processed, just called out so a stray test save is easy to spot.
   const notMp = loadedSaves.filter((s) => new Set(Object.values(s.playerCountries || {}).flat()).size <= 1);
   if (notMp.length) {
-    const names = notMp.map((s) => escapeXML(s.fileName || fmtDate(s.date))).join(", ");
-    warn += ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "file" : "files"} ${names} ${notMp.length === 1 ? "is not a multiplayer save" : "are not multiplayer saves"}</span>`;
+    // All of them: it's a single-player game, say it once. Some: name a few (a long list ran off the page).
+    const shown = notMp.slice(0, 5).map((s) => escapeXML(s.fileName || fmtDate(s.date))).join(", ");
+    const more = notMp.length > 5 ? ` and ${notMp.length - 5} more` : "";
+    warn += notMp.length === loadedSaves.length
+      ? ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "This is a single-player save" : "These are single-player saves"} (only one player in ${notMp.length === 1 ? "it" : "them"}).</span>`
+      : ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "file" : "files"} ${shown}${more} ${notMp.length === 1 ? "is not a multiplayer save" : "are not multiplayer saves"}</span>`;
   }
   // Saves missing for months (the host lost them): say so loudly, everything after looks normal otherwise.
   const days = (d) => { const [y, m, dd] = d.split(".").map(Number); return Date.UTC(y, m - 1, dd) / 864e5; };
@@ -599,7 +623,8 @@ const gameTitle = (g) => (g.title && g.title !== g.date ? g.title : gameDate(g))
 
 function setActiveGame(id) {
   activeGameId = id;
-  for (const b of el("gamePicker").querySelectorAll("button")) b.classList.toggle("active", b.dataset.game === id);
+  for (const b of el("gamePicker").querySelectorAll("button[data-game]")) b.classList.toggle("active", b.dataset.game === id);
+  if (id) showImport(false);
 }
 
 // Shows the list of baked games. Only works when the page comes from a website: opened straight
@@ -653,20 +678,39 @@ function advisorPic(characterId) {
   return files.trait ? `<span class="picStack">${pic}<img class="traitPic" src="${files.trait}" alt="" loading="lazy"></span>` : pic;
 }
 
+// "+ Import saves": opens the box to drop or choose your own saves (with the progress bar under it).
+function showImport(on) {
+  el("importBox").classList.toggle("show", on);
+  // The progress bar goes with the box: empty and waiting until saves are dropped or chosen.
+  if (on && el("progressWrap").style.display !== "block") {
+    el("progressFill").style.width = "0%";
+    el("progressLabel").textContent = "Waiting for saves…";
+  }
+  if (on) el("progressWrap").style.display = "block";
+  else if (!importing) el("progressWrap").style.display = "none";
+  const tab = document.getElementById("importTab");
+  if (tab) tab.classList.toggle("active", on);
+}
+
 async function initGamePicker() {
   await loadFocusIcons();
   let games;
   try {
     const res = await fetch("games/games.json", { cache: "no-cache" });
-    if (!res.ok) return;
+    if (!res.ok) return showImport(true);
     games = await res.json();
   } catch (err) {
-    return;
+    return showImport(true); // opened from disk: no game list, so just the import box
   }
   bakedGames = games;
-  if (!games.length) return;
+  if (!games.length) return showImport(true);
   const wrap = el("gamePicker");
   wrap.innerHTML = `<span class="pickerLabel">Pick a game:</span>`;
+  const imp = document.createElement("button");
+  imp.id = "importTab";
+  imp.innerHTML = `＋ Import saves<small>your own .hoi4 files</small>`;
+  imp.onclick = () => showImport(!el("importBox").classList.contains("show"));
+  wrap.appendChild(imp);
   for (const g of games) {
     const btn = document.createElement("button");
     btn.dataset.game = g.id;
@@ -3042,7 +3086,11 @@ dz.addEventListener("drop", (e) => {
 });
 
 el("btnPickFolder").onclick = () => el("folderInput").click();
-el("folderInput").onchange = (e) => handleFiles(e.target.files);
+el("btnPickFiles").onclick = () => el("fileInput").click();
+el("fileInput").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; handleFiles(files); };
+// Cleared after each pick: the browser only fires "change" when the picked folder differs, so picking
+// the same folder again (new saves in it, or after looking at a baked game) would otherwise do nothing.
+el("folderInput").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; handleFiles(files); };
 
 el("btnSaveCache").onclick = saveCache;
 el("btnLoadCache").onclick = () => el("cacheInput").click();
