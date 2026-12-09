@@ -1345,16 +1345,42 @@ function renderFocusMapPanel(t, tag) {
     }
   }
   const picked = t.completedFocuses.filter(id => !autoIds.has(id));
-  // Focuses first seen in the same save are tied: which came first isn't known, so they share a
-  // number (#12, #12, #14), like a tie in a race. Usually two in one month; after missing saves, lots.
-  const completionRank = new Map();
-  picked.forEach((id, i) => {
-    const prev = picked[i - 1];
-    completionRank.set(id, i && t.completedFocusDates[prev] === t.completedFocusDates[id] ? completionRank.get(prev) : i);
-  });
-  const tiedWith = new Map();
-  for (const id of picked) tiedWith.set(t.completedFocusDates[id], (tiedWith.get(t.completedFocusDates[id]) || 0) + 1);
-  const maxRank = Math.max(0, picked.length - 1);
+  // Focuses first seen in the same save: which came first isn't in the save. If they make one chain
+  // (each needs the one before as its prerequisite), that's the order. Otherwise any order is a guess,
+  // so they all share a number and the count carries on (#2, #2, #3). After missing saves, lots.
+  const completionRank = new Map(), tiedWith = new Map();
+  const sameSave = new Map();
+  for (const id of picked) {
+    const d = t.completedFocusDates[id];
+    if (!sameSave.has(d)) sameSave.set(d, []);
+    sameSave.get(d).push(id);
+  }
+  let nextRank = 0;
+  for (const ids of sameSave.values()) {
+    const here = new Set(ids), step = new Map();
+    // Steps after the first: one more than the tied prerequisite it needed. An "either of these"
+    // prerequisite only counts when none of its options was already done before this save.
+    const stepOf = (id, seen = new Set()) => {
+      if (step.has(id)) return step.get(id);
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      let n = 0;
+      for (const group of (byId.get(id) || {}).prereqGroups || []) {
+        const done = group.filter((p) => completed.has(p) && !autoIds.has(p));
+        if (done.length && done.every((p) => here.has(p))) n = Math.max(n, 1 + Math.min(...done.map((p) => stepOf(p, seen))));
+      }
+      step.set(id, n);
+      return n;
+    };
+    for (const id of ids) stepOf(id);
+    const chain = new Set(ids.map((id) => step.get(id))).size === ids.length;
+    for (const id of ids) {
+      completionRank.set(id, nextRank + (chain ? step.get(id) : 0));
+      tiedWith.set(id, chain ? 1 : ids.length);
+    }
+    nextRank += chain ? ids.length : 1;
+  }
+  const maxRank = Math.max(0, nextRank - 1);
 
   // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
   // to be half a box (plus gap) wide. Same shapes as in-game, just narrower.
@@ -1410,7 +1436,7 @@ function renderFocusMapPanel(t, tag) {
     // bigger/bold via its own tspan, with the date shrunk down next to it, rather than both
     // the same size (see svgRankDateLabel).
     const hasDate = isDone && t.completedFocusDates[f.id];
-    const tied = isDone && !isAuto ? tiedWith.get(t.completedFocusDates[f.id]) - 1 : 0;
+    const tied = isDone && !isAuto ? tiedWith.get(f.id) - 1 : 0;
     const dateNotePlain = isAuto
       ? `auto${hasDate ? " · " + fmtDate(t.completedFocusDates[f.id]) : ""}`
       : hasDate
