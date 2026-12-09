@@ -455,7 +455,19 @@ function onDatasetReady() {
     const names = notMp.map((s) => escapeXML(s.fileName || fmtDate(s.date))).join(", ");
     warn += ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "file" : "files"} ${names} ${notMp.length === 1 ? "is not a multiplayer save" : "are not multiplayer saves"}</span>`;
   }
-  el("datasetInfo").innerHTML = `Loaded <b>${info.length}</b> save(s), ${fmtDate(info[0]?.date)} → ${fmtDate(info[info.length-1]?.date)}.${warn}`;
+  // Saves missing for months (the host lost them): say so loudly, everything after looks normal otherwise.
+  const days = (d) => { const [y, m, dd] = d.split(".").map(Number); return Date.UTC(y, m - 1, dd) / 864e5; };
+  const holes = info.filter((x, i) => i > 0 && days(x.date) - days(info[i - 1].date) > 183).map((x) => [info[info.indexOf(x) - 1].date, x.date]);
+  const holeBox = holes.length ? `<div style="margin:10px 0;padding:14px 18px;border:3px solid #ff6b6b;border-radius:10px;background:#3a1518;color:#ffd0d0;font-size:15px;line-height:1.5">
+    <div style="font-size:22px;font-weight:800;color:#ff6b6b">⚠ SAVES MISSING ⚠</div>
+    ${holes.map(([a, b]) => `Nothing was saved from <b>${fmtDate(a)}</b> to <b>${fmtDate(b)}</b>.`).join("<br>")}<br>
+    Anything done in that time (focuses, laws, research, production) only shows up as done by ${holes.map(([, b]) => fmtDate(b)).join(", ")}, in an unknown order.
+    The IC score stops at ${fmtDate(holes[0][0])}: nothing after that is scored or compared with other games.</div>` : "";
+  // Games kept out of the IC comparison by hand ("noIc" in games/games.json): a smaller note.
+  const game = activeGameId && bakedGames.find((g) => g.id === activeGameId);
+  const oldBox = game && game.noIc ? `<div style="margin:8px 0;padding:8px 12px;border:1px solid #e8c547;border-radius:8px;background:#2e2a14;color:#f3e3a0;font-size:13px">
+    ⚠ <b>Old game:</b> played on a much older version of the mod, back when IC was inflated. No IC %, no ★/💀, and it isn't compared with other games.</div>` : "";
+  el("datasetInfo").innerHTML = `Loaded <b>${info.length}</b> save(s), ${fmtDate(info[0]?.date)} → ${fmtDate(info[info.length-1]?.date)}.${warn}${holeBox}${oldBox}`;
   el("btnSaveCache").disabled = false;
 
   renderCountryTabs();
@@ -1333,8 +1345,15 @@ function renderFocusMapPanel(t, tag) {
     }
   }
   const picked = t.completedFocuses.filter(id => !autoIds.has(id));
-  const autoDone = completed.size - picked.length;
-  const completionRank = new Map(picked.map((id, i) => [id, i]));
+  // Focuses first seen in the same save are tied: which came first isn't known, so they share a
+  // number (#12, #12, #14), like a tie in a race. Usually two in one month; after missing saves, lots.
+  const completionRank = new Map();
+  picked.forEach((id, i) => {
+    const prev = picked[i - 1];
+    completionRank.set(id, i && t.completedFocusDates[prev] === t.completedFocusDates[id] ? completionRank.get(prev) : i);
+  });
+  const tiedWith = new Map();
+  for (const id of picked) tiedWith.set(t.completedFocusDates[id], (tiedWith.get(t.completedFocusDates[id]) || 0) + 1);
   const maxRank = Math.max(0, picked.length - 1);
 
   // The game never puts two focuses in a row closer than 2 columns apart, so a column only needs
@@ -1391,10 +1410,11 @@ function renderFocusMapPanel(t, tag) {
     // bigger/bold via its own tspan, with the date shrunk down next to it, rather than both
     // the same size (see svgRankDateLabel).
     const hasDate = isDone && t.completedFocusDates[f.id];
+    const tied = isDone && !isAuto ? tiedWith.get(t.completedFocusDates[f.id]) - 1 : 0;
     const dateNotePlain = isAuto
       ? `auto${hasDate ? " · " + fmtDate(t.completedFocusDates[f.id]) : ""}`
       : hasDate
-      ? `#${rank + 1} · ${fmtDate(t.completedFocusDates[f.id])}`
+      ? `#${rank + 1} · ${fmtDate(t.completedFocusDates[f.id])}${tied ? ` (tied with ${tied} other${tied > 1 ? "s" : ""}: first seen in the same save, so their order isn't known)` : ""}`
       : (isCurrent ? `progress ${current.progress ?? "?"}` : "");
     const dateNoteSvg = isAuto
       ? svgText(x + NODE_W / 2, y + noteY, dateNotePlain, { size: 7, color: textColor, anchor: "middle" })
@@ -1427,7 +1447,6 @@ function renderFocusMapPanel(t, tag) {
     <button class="btn" style="float:right; font-size:11px; padding:3px 9px;" onclick="exportCountryPosterPNG('${tag}')">Export Full Poster</button>
   </h2>
     ${eraPicker}
-    <div class="sub">${focuses.length} focuses (disabled branches already removed) · ${picked.length} completed${autoDone ? ` (+${autoDone} done automatically, light grey)` : ""}${current ? ` · currently: ${escapeXML(byId.get(current.id)?.name || prettifyToken(current.id))}` : ""} · completed focuses run a full rainbow by the order they were actually taken: <span style="color:hsl(250,60%,60%)">blue-violet</span> <span style="color:hsl(210,60%,60%)">blue</span> <span style="color:hsl(180,60%,55%)">cyan</span> <span style="color:hsl(120,55%,50%)">green</span> <span style="color:hsl(60,60%,55%)">yellow</span> <span style="color:hsl(0,65%,60%)">red</span> (1st → last), <span style="color:#ffd699">amber</span> = in progress, not-yet-taken focuses stay grey · hover a box for details</div>
     <div style="overflow:auto; max-height:520px; border:1px solid var(--border); border-radius:6px;">${svg}</div>`;
 }
 
@@ -2419,7 +2438,11 @@ function icTabMarks(tag) {
 }
 
 function renderIcScore(t) {
-  const sorted = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey).filter((x) => x.countries[t.tag]);
+  const allSorted = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey);
+  const usable = TimelineBuilder.icUsableSaves(allSorted);
+  // Saves missing after this: the last save before the hole still gets a row (not compared).
+  const holeAt = usable.length < allSorted.length ? usable[usable.length - 1].date : null;
+  const sorted = usable.filter((x) => x.countries[t.tag]);
   if (!sorted.length || !sorted.some((x) => x.countries[t.tag].production && (x.countries[t.tag].production.military_lines || []).some((l) => l.speed != null))) return "";
   const lastSave = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey).pop().date;
   const [ly, lm, ld] = lastSave.split(".").map(Number);
@@ -2431,6 +2454,7 @@ function renderIcScore(t) {
     ["Halfway between Barbarossa and Pearl Harbor", "1941.9.14.1"],
     ["Start of 1943", "1943.1.1.1"],
     ["5 months before the end", endDate],
+    ...(holeAt ? [["Last save before the missing saves", holeAt]] : []),
   ].filter(([, d]) => HOI4Parser.dateSortKey(d) <= lastKey)
     .sort((x, y) => HOI4Parser.dateSortKey(x[1]) - HOI4Parser.dateSortKey(y[1]));
   // Dates where the country had stopped producing (capitulated, annexed) are left out.
@@ -2449,6 +2473,7 @@ function renderIcScore(t) {
   return `<div class="sub" style="margin-top:4px"><b>IC score</b> · total IC put into production since Jan 1, 1936 (estimate)</div>
     <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military factories</th><th>Dockyards</th></tr></thead><tbody>${rows}</tbody></table>
     ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of ${t.tag === "UKR" ? "its" : "its"} military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}, so no % or marks there, and it isn't counted when other games are compared.</div>` : ""}
+    ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there.</div>` : ""}
     ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
     <details style="margin:4px 0 10px"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
     <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div></details>`;

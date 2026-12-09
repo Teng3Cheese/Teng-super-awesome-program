@@ -515,6 +515,15 @@ function icCollapsedAt(sortedSaves, tag, dateStr) {
 	return peak > 0 && mil(upTo[upTo.length - 1]) <= peak * (1 - IC_COLLAPSE_LOSS);
 }
 
+// A long hole in the saves (the host lost them) can't be estimated across: the last output would be
+// counted for years. IC is only worked out from the saves before the first gap of over 6 months.
+const IC_MAX_GAP_DAYS = 183;
+function icUsableSaves(sortedSaves) {
+	let i = 1;
+	while (i < sortedSaves.length && dayNumber(sortedSaves[i].date) - dayNumber(sortedSaves[i - 1].date) <= IC_MAX_GAP_DAYS) i++;
+	return sortedSaves.slice(0, i);
+}
+
 // Estimated IC this country put into production from Jan 1 1936 up to dateStr (sortedSaves oldest first).
 function icBuiltBy(sortedSaves, tag, dateStr, keys = IC_LINE_KEYS) {
 	const withTag = sortedSaves.filter((s) => s.countries[tag]);
@@ -536,7 +545,7 @@ function icSplitBy(sortedSaves, tag, dateStr) {
 	return [mil + dock, mil, dock];
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, icProducingAt, icCollapsedAt, IC_SCORE_DATES };
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;

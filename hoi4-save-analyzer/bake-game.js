@@ -146,7 +146,7 @@ function icSummary(sorted, trees) {
 	}
 	// Nobody on Bulgaria by Sep 1939 (no player, or not producing): Romania annexed it. That Romania
 	// is a different beast, so it's only compared with other such games and can't get stars.
-	if (out.ROM && !(out.BUL && out.BUL.at["1939.9.1.1"])) out.ROM.annex = "BUL";
+	if (out.ROM && out.ROM.at["1939.9.1.1"] && !(out.BUL && out.BUL.at["1939.9.1.1"])) out.ROM.annex = "BUL";
 	return out;
 }
 
@@ -163,12 +163,15 @@ const entry = {
 	from: saves[0].date,
 	to: saves[saves.length - 1].date,
 	played: Math.round(Math.min(...saves.map((s) => s.fileLastModified))),
-	ic: icSummary(saves, payload.focusTrees || {}),
+	ic: icSummary(TimelineBuilder.icUsableSaves(saves), payload.focusTrees || {}),
 	bakedAt: Date.now(),
 };
 // Hand-picked tab stars and skulls (edited in games.json) survive a re-bake.
 if (old && old.marks) entry.marks = old.marks;
 if (old && old.ai) entry.ai = old.ai;
+// "noIc": true (by hand in games.json) keeps a game out of the IC comparison: no %, no ★/💀, and it
+// doesn't count toward other games' averages. For games from a different balance (2025: IC inflation).
+if (old && old.noIc) { entry.noIc = true; delete entry.ic; }
 const next = [...list.filter((g) => g.id !== id), entry].sort((a, b) => b.played - a.played);
 fs.writeFileSync(listPath, JSON.stringify(next, null, "\t") + "\n");
 console.log(`${entry.title}: ${saves.length} saves, ${entry.from} -> ${entry.to}, ${(gz.length / 1e6).toFixed(2)}MB -> games/${id}.json.gz`);
