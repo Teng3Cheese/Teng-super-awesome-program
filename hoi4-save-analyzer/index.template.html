@@ -628,7 +628,15 @@ function gameDate(g) {
 // A game's name: its own name if it has one, otherwise the day it was played.
 const gameTitle = (g) => (g.title && g.title !== g.date ? g.title : gameDate(g));
 
+// Your own imported saves (or a loaded JSON), kept while you look at a baked game, so the
+// "＋ Import saves" tab can bring them back.
+let importedState = null;
+function rememberImported() {
+  if (activeGameId || !loadedSaves.length) return;
+  importedState = { saves: loadedSaves, advisorRoster: [...advisorRoster.entries()], equipmentRoster: [...equipmentRoster.entries()], focusTrees: gameFocusTrees || undefined, mioTraits: gameMioTraits || undefined, tag: selectedTag };
+}
 function setActiveGame(id) {
+  if (id) rememberImported();
   activeGameId = id;
   for (const b of el("gamePicker").querySelectorAll("button[data-game]")) b.classList.toggle("active", b.dataset.game === id);
   if (id) showImport(false);
@@ -718,7 +726,17 @@ async function initGamePicker() {
   const imp = document.createElement("button");
   imp.id = "importTab";
   imp.innerHTML = `＋ Import saves<small>your own .hoi4 files</small>`;
-  imp.onclick = () => showImport(!el("importBox").classList.contains("show"));
+  imp.onclick = () => {
+    // Looking at a baked game: go back to your imported saves (and show the box to add more).
+    if (activeGameId && importedState) {
+      setActiveGame(null);
+      const keepTag = importedState.tag;
+      applyAnalysis(importedState);
+      if (keepTag && keepTag !== selectedTag && hasData(keepTag)) { selectedTag = keepTag; renderCountryTabs(); renderMain(); }
+      return showImport(true);
+    }
+    showImport(!el("importBox").classList.contains("show"));
+  };
   wrap.appendChild(imp);
   for (const g of games) {
     const btn = document.createElement("button");
@@ -734,6 +752,30 @@ async function initGamePicker() {
   wrap.appendChild(best);
   wrap.style.display = "flex";
   renderBestGame();
+  // Opens straight into the newest game, unless saves are already being imported or loaded.
+  if (!activeGameId && !importing && !loadedSaves.length) loadGame(games[0]);
+}
+
+// GitHub's servers only keep each file ready for 10 minutes; after that one download can take
+// seconds. So every game downloaded is kept in the browser (Cache Storage) under its bake time:
+// opening it again, even on a later visit, skips the download. A re-baked game is a new file.
+async function fetchBakedGame(g) {
+  const url = `games/${g.id}.json.gz?v=${g.bakedAt}`;
+  let cache = null;
+  try { cache = await caches.open("baked-games"); } catch (err) { /* opened from disk: no cache */ }
+  if (cache) {
+    const hit = await cache.match(url);
+    if (hit) return hit;
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`server said ${res.status}`);
+  if (cache) {
+    cache.put(url, res.clone()).then(async () => {
+      // Drop this game's older bakes.
+      for (const k of await cache.keys()) if (k.url.includes(`/games/${g.id}.json.gz?`) && !k.url.endsWith(`v=${g.bakedAt}`)) cache.delete(k);
+    }).catch(() => {});
+  }
+  return res;
 }
 
 async function loadGame(g) {
@@ -742,8 +784,7 @@ async function loadGame(g) {
   el("progressFill").style.width = "0%";
   el("progressLabel").textContent = `Loading ${gameTitle(g)}...`;
   try {
-    const res = await fetch(`games/${g.id}.json.gz?v=${g.bakedAt}`);
-    if (!res.ok) throw new Error(`server said ${res.status}`);
+    const res = await fetchBakedGame(g);
     const total = Number(res.headers.get("Content-Length")) || 0;
     let got = 0;
     const counted = res.body.pipeThrough(new TransformStream({
