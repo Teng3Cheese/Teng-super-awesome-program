@@ -921,6 +921,14 @@ function dateSortKey(dateStr) {
 
 // Main entry point. text: full contents of a .hoi4 save file (string).
 function parseSave(text, targetTags) {
+	// Only plain-text saves can be read. Binary ones (the game's default save format) and
+	// compressed ones would otherwise "parse" into an empty save without any error.
+	const kind = String(text.slice(0, 8)).replace(/^﻿/, "");
+	if (!kind.startsWith("HOI4txt")) {
+		throw new Error(kind.startsWith("HOI4bin") ? "binary save (only text saves can be read)"
+			: kind.startsWith("PK") ? "compressed save (only uncompressed text saves can be read)"
+			: "not a HOI4 save file");
+	}
 	const tags = new Set(targetTags || TARGET_TAGS);
 
 	// Wide enough to survive a long player_countries list (large MP games) pushing

@@ -355,14 +355,26 @@ function parseFileInWorker(w, file, withRoster) {
 }
 
 let importing = false;
+// Files from the last import that couldn't be read: [{ name, why }], shown above the country tabs.
+let importFailures = [];
+// "Error: binary save (...)\n    at parseSave ..." -> "binary save (...)"
+const failReason = (err) => String((err && err.message) || err || "unknown error").split("\n")[0].replace(/^\w*Error: /, "");
+// One line per reason, naming a few of the files.
+function describeFailures(fails) {
+  const byWhy = new Map();
+  for (const f of fails) byWhy.set(f.why, [...(byWhy.get(f.why) || []), f.name]);
+  return [...byWhy].map(([why, names]) => `${names.length} ${names.length === 1 ? "file" : "files"} couldn't be read, ${escapeXML(why)}: ${names.slice(0, 3).map(escapeXML).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`).join("<br>");
+}
 async function handleFiles(fileList) {
   const files = [...fileList].filter(f => f.name.toLowerCase().endsWith(".hoi4"));
   if (!files.length) {
     if (fileList.length) { el("progressWrap").style.display = "block"; el("progressLabel").textContent = "No .hoi4 save files in there."; }
     return;
   }
+  const prevGame = activeGameId;
   setActiveGame(null);
   importing = true;
+  const fails = [];
 
   el("progressWrap").style.display = "block";
   el("progressLabel").textContent = `Parsing 0 / ${files.length}...`;
@@ -376,8 +388,9 @@ async function handleFiles(fileList) {
   // results[i] stays undefined until file i is dealt with; null = failed to parse (skipped).
   const results = new Array(files.length);
   let done = 0;
-  const finish = (i, parsed) => {
+  const finish = (i, parsed, err) => {
     const file = files[i];
+    if (!parsed) fails.push({ name: file.name, why: failReason(err) });
     if (parsed) {
       // file.lastModified is when the OS actually wrote this .hoi4 (real-world time), as
       // opposed to `parsed.date`, which is the in-game HOI4 calendar date — used for naming
@@ -412,7 +425,7 @@ async function handleFiles(fileList) {
             finish(i, res.result);
           } else {
             console.error("Worker failed to parse", file.name, res.error);
-            finish(i, null);
+            finish(i, null, res.error);
           }
         } catch (err) {
           // The worker itself is unusable — stop handing out files; whatever is left
@@ -433,7 +446,7 @@ async function handleFiles(fileList) {
     const file = files[i];
     // Yield to the event loop first so the progress bar paints.
     await new Promise((r) => setTimeout(r, 0));
-    let parsed = null;
+    let parsed = null, error = null;
     try {
       const text = await file.text();
       parsed = HOI4Parser.parseSave(text);
@@ -442,9 +455,22 @@ async function handleFiles(fileList) {
       }
     } catch (err) {
       console.error("Failed to parse", file.name, err);
+      error = err;
     }
-    finish(i, parsed);
+    finish(i, parsed, error);
   }
+
+  // Nothing could be read: say why, and leave whatever was on screen as it was.
+  if (fails.length === files.length) {
+    importing = false;
+    activeGameId = prevGame;
+    for (const b of el("gamePicker").querySelectorAll("button[data-game]")) b.classList.toggle("active", b.dataset.game === prevGame);
+    el("progressWrap").style.display = "block";
+    el("progressFill").style.width = "0%";
+    el("progressLabel").innerHTML = `<span style="color:#ff6b6b;font-weight:600">⚠ Nothing was loaded.</span><br><span style="color:#ff9b9b">${describeFailures(fails)}</span>`;
+    return;
+  }
+  importFailures = fails;
 
   if (roster) {
     advisorRoster = roster.advisors;
@@ -486,6 +512,8 @@ function onDatasetReady() {
       ? ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "This is a single-player save" : "These are single-player saves"} (only one player in ${notMp.length === 1 ? "it" : "them"}).</span>`
       : ` <span class="notMpWarn">⚠ ${notMp.length === 1 ? "file" : "files"} ${shown}${more} ${notMp.length === 1 ? "is not a multiplayer save" : "are not multiplayer saves"}</span>`;
   }
+  // Files from this import that couldn't be read (binary saves and such).
+  if (!activeGameId && importFailures.length) warn += `<div style="margin-top:6px;color:#ff9b9b">⚠ ${describeFailures(importFailures)}</div>`;
   // Saves missing for months (the host lost them): say so loudly, everything after looks normal otherwise.
   const days = (d) => { const [y, m, dd] = d.split(".").map(Number); return Date.UTC(y, m - 1, dd) / 864e5; };
   const holes = info.filter((x, i) => i > 0 && days(x.date) - days(info[i - 1].date) > 183).map((x) => [info[info.indexOf(x) - 1].date, x.date]);
@@ -604,6 +632,7 @@ function loadCache(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
+      importFailures = [];
       applyAnalysis(JSON.parse(reader.result));
       setActiveGame(null);
     } catch (err) {
