@@ -30,6 +30,7 @@ function loadLocalisation(dirs) {
 }
 
 const loc = loadLocalisation([path.join(gameDir, "localisation", "english"), path.join(modDir, "localisation", "english")]);
+const COUNTED_AT_END = fs.existsSync(path.join(__dirname, "decision-counts.json")) ? JSON.parse(fs.readFileSync(path.join(__dirname, "decision-counts.json"), "utf8")) : {};
 const STATES = JSON.parse(fs.readFileSync(path.join(__dirname, "state-names.json"), "utf8"));
 // Scripted texts: defined_text = { name = GetX  text = { localization_key = KEY } ... } -> first KEY's text.
 const SCRIPTED = new Map();
@@ -98,9 +99,11 @@ for (const file of files) {
 				out[id] = {
 					name: nameOf(id),
 					cost: Number(cost[1]),
-					// Runs for a while (days_remove): the save's count goes up when it's taken AND when it
-					// ends, so purchases = count / 2, rounded up (checked against the PP actually spent).
-					...(/(?:^|\n)\s*days_remove\s*=/.test(body) ? { timed: true } : {}),
+					// Runs for a while (days_remove): for most of these the save's count goes up when it's
+					// taken AND when it ends, so purchases = count / 2, rounded up. Not for all (Improved
+					// Worker Conditions, War Bonds...): which is which comes from the baked games
+					// (decision-counts.json, learn-decision-counts.js); never seen ending: the usual kind.
+					...(/(?:^|\n)\s*days_remove\s*=/.test(body) && COUNTED_AT_END[id] !== false ? { timed: true } : {}),
 					...(icon ? { icon: icon[1].startsWith("GFX_") ? icon[1] : `GFX_decision_${icon[1]}` } : {}),
 				};
 			}
