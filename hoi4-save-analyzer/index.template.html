@@ -33,7 +33,10 @@
     gap: 8px;
   }
   header h1 { font-size: 18px; margin: 0; margin-right: auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  header h1 small { display:block; overflow: hidden; text-overflow: ellipsis; font-weight:normal; color: var(--muted); font-size: 12px; }
+  /* One line: the long part gets cut with "…" when there's no room, the last sentence always shows whole. */
+  header h1 small .legal { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  header h1 small .cope { flex: none; }
+  header h1 small { display:flex; white-space: nowrap; margin-top: 2px; font-weight:normal; color: var(--muted); font-size: 12px; }
   header button { white-space: nowrap; flex-shrink: 0; padding: 6px 10px; font-size: 12.5px; }
   button, .btn {
     background: var(--panel2);
@@ -61,6 +64,7 @@
   #importBox { display: none; margin: 16px 20px; border: 2px dashed var(--border); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); }
   #importBox.show { display: block; }
   body.drag #importBox { border-color: var(--accent); background: #1a2230; }
+  #importBox .aiToggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; cursor: pointer; }
   #importBox .actions { margin-top: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
   #gamePicker #importTab { font-weight: 600; }
 
@@ -230,7 +234,7 @@
 <body>
 
 <header>
-  <h1>The Teng Analyser<small>focus order · political power · research · production, per country over time</small></h1>
+  <h1>The Teng Analyser<small title="Teng reserves all rights, express or implied, to grant, withhold, revoke and fabricate stars, to call you names in perpetuity, and to declare any IC above his own a gimmick. By scrolling, you waive your right to cope."><span class="legal">Teng reserves all rights, express or implied, to grant, withhold, revoke and fabricate stars, to call you names in perpetuity, and to declare any IC above his own a gimmick.</span><span class="cope">&nbsp;By scrolling, you waive your right to cope.</span></small></h1>
   <button id="btnSaveCache" disabled title="Save this analysis as a JSON file">💾 Save JSON</button>
   <button id="btnLoadCache" title="Load a saved analysis JSON file">📂 Load JSON</button>
   <input type="file" id="cacheInput" accept=".json" />
@@ -244,6 +248,7 @@
     <button id="btnPickFiles">Choose files…</button>
     <button id="btnPickFolder">Choose folder…</button>
   </div>
+  <label class="aiToggle"><input type="checkbox" id="showAi"> Also track AI-run countries</label>
   <input type="file" id="fileInput" accept=".hoi4" multiple />
   <input type="file" id="folderInput" webkitdirectory directory multiple />
 </div>
@@ -817,8 +822,10 @@ function renderCountryTabs() {
   wrap.innerHTML = "";
   for (const [tag, name] of TAGS) {
     const players = getPlayersForTag(tag);
-    // Once saves are loaded, countries nobody played (AI-only in every save) aren't shown.
-    if (timelines && !players.length) continue;
+    // Once saves are loaded, countries nobody played (AI-only in every save) aren't shown,
+    // unless the "Also track AI-run countries" box is ticked (imported saves only, not baked games).
+    const showAi = !activeGameId && el("showAi").checked;
+    if (timelines && !players.length && !showAi) continue;
     const btn = document.createElement("button");
     btn.className = "tab" + (tag === selectedTag ? " active" : "");
     // Tinted with the country's own map colour (country-colors.json); the selected tab is
@@ -832,7 +839,7 @@ function renderCountryTabs() {
       btn.classList.add("tinted");
     }
     btn.innerHTML = `<span class="tabName">${escapeXML(name)}${icTabMarks(tag)}</span>` +
-      (players.length ? `<span class="tabPlayer">${escapeXML(players.join(", "))}</span>` : "");
+      (players.length ? `<span class="tabPlayer">${escapeXML(players.join(", "))}</span>` : timelines ? `<span class="tabPlayer">AI</span>` : "");
     const available = hasData(tag);
     btn.disabled = !timelines || !available;
     btn.title = timelines && !available ? "Not present in loaded save(s)" : "";
@@ -2493,12 +2500,49 @@ function icScoreMark(tag, date, col, value) {
   return "";
 }
 
+// Imported saves have no baked IC numbers: work them out here the same way bake-game.js does
+// (icSummary), so they get a % against the baked games too. Worked out once per country per import.
+let importedIcCache = { saves: null, byTag: {} };
+function importedIc(tag) {
+  if (importedIcCache.saves !== loadedSaves) importedIcCache = { saves: loadedSaves, byTag: {} };
+  if (tag in importedIcCache.byTag) return importedIcCache.byTag[tag];
+  const sorted = TimelineBuilder.icUsableSaves([...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey));
+  const make = (tg) => {
+    if (!sorted.length) return null;
+    const lastKey = sorted[sorted.length - 1].dateSortKey;
+    const all = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey);
+    const hole = sorted.length < all.length ? sorted[sorted.length - 1].date : null;
+    const at = {};
+    for (const d of [...TimelineBuilder.IC_SCORE_DATES, ...(hole ? [hole] : [])]) {
+      if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tg, d)) at[d] = TimelineBuilder.icSplitBy(sorted, tg, d).map(Math.round);
+    }
+    const entry = { at };
+    const collapsed = Object.keys(at).filter((d) => TimelineBuilder.icCollapsedAt(sorted, tg, d));
+    if (collapsed.length) entry.collapsed = collapsed;
+    if (tg === "USA" || tg === "ROM") { // reworked trees: old and new versions are compared separately
+      const lastSeen = [...sorted].reverse().find((x) => x.countries[tg]);
+      const tree = focusTrees()[lastSeen && lastSeen.countries[tg].focusTreeId];
+      entry.era = tree && tree.focuses.filter((f) => f.id.startsWith(`TPMP_${tg}_`)).length > tree.focuses.length / 2 ? "post" : "pre";
+    }
+    return entry;
+  };
+  const entry = make(tag);
+  // Romania that annexed Bulgaria (nobody on Bulgaria by Sep 1939) is only compared with its own kind.
+  if (entry && tag === "ROM" && entry.at["1939.9.1.1"]) {
+    const bul = getPlayersForTag("BUL").length ? make("BUL") : null;
+    if (!(bul && bul.at["1939.9.1.1"])) entry.annex = "BUL";
+  }
+  return (importedIcCache.byTag[tag] = entry);
+}
+
 // "+18%" against the average of this country's other games (same focus tree era for USA and
 // Romania). Yellow = within half of this country's normal game-to-game swing (its standard
 // deviation), so steady countries get a narrow band and swingy ones a wide one; green above, red below.
 function icScorePct(tag, date, col) {
-  const me = activeGameId && bakedGames.find((g) => g.id === activeGameId);
-  const mine = me && me.ic && me.ic[tag];
+  // Imported: if it's one of the baked games (same first and last save), don't compare it with itself.
+  const span = () => { const d = loadedSaves.map((x) => x.date).sort((a, b) => HOI4Parser.dateSortKey(a) - HOI4Parser.dateSortKey(b)); return bakedGames.find((g) => g.from === d[0] && g.to === d[d.length - 1]); };
+  const me = activeGameId ? bakedGames.find((g) => g.id === activeGameId) : { id: (span() || {}).id || null };
+  const mine = me && (activeGameId ? me.ic && me.ic[tag] : importedIc(tag));
   const down = (e) => (e.collapsed || []).includes(date);
   if (!mine || !mine.at[date] || down(mine)) return "";
   const same = bakedGames.map((g) => ({ id: g.id, e: g.ic && g.ic[tag] }))
@@ -3140,6 +3184,14 @@ dz.addEventListener("drop", (e) => {
 });
 
 el("btnPickFolder").onclick = () => el("folderInput").click();
+// Ticking it after loading shows/hides the AI-run tabs straight away, no re-import needed.
+el("showAi").onchange = () => { if (!timelines || activeGameId) return;
+  // Unticked while looking at an AI-run country: go back to the first played one.
+  if (!el("showAi").checked && !getPlayersForTag(selectedTag).length) {
+    selectedTag = TAGS.map((t) => t[0]).find((tag) => hasData(tag) && getPlayersForTag(tag).length) || selectedTag;
+    renderCountryTabs(); renderMain();
+  } else renderCountryTabs();
+};
 el("btnPickFiles").onclick = () => el("fileInput").click();
 el("fileInput").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; handleFiles(files); };
 // Cleared after each pick: the browser only fires "change" when the picked folder differs, so picking
