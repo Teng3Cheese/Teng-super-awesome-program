@@ -545,7 +545,24 @@ function icSplitBy(sortedSaves, tag, dateStr) {
 	return [mil + dock, mil, dock];
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
+// Military factories owned x days, from Jan 1 1936 up to dateStr: how much factory the build had,
+// whatever it was used for or how well (idle ones count, efficiency doesn't). Counted like the IC
+// score: each save's count until the next save, the first save's from Jan 1, 1936.
+function milDaysBy(sortedSaves, tag, dateStr) {
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	const at = dayNumber(dateStr);
+	let total = 0;
+	let from = dayNumber("1936.1.1.1");
+	for (let i = 0; i < withTag.length && from < at; i++) {
+		const until = Math.min(at, i + 1 < withTag.length ? dayNumber(withTag[i + 1].date) : at);
+		const f = withTag[i].countries[tag].factories;
+		if (until > from) total += ((f && f.mil) || 0) * (until - from);
+		from = Math.max(from, until);
+	}
+	return total;
+}
+
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;

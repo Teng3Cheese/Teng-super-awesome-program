@@ -130,7 +130,7 @@ function icSummary(sorted, trees, dates = TimelineBuilder.IC_SCORE_DATES) {
 		const lastKey = sorted[sorted.length - 1].dateSortKey;
 		const at = {};
 		for (const d of dates) {
-			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = TimelineBuilder.icSplitBy(sorted, tag, d).map(Math.round);
+			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = [...TimelineBuilder.icSplitBy(sorted, tag, d), TimelineBuilder.milDaysBy(sorted, tag, d)].map(Math.round); // [total, mil, dock, mil-days]
 		}
 		const entry = { at };
 		// Dates where it had lost most of its industry: the number is shown, but not compared.

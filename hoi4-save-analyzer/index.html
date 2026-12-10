@@ -51,22 +51,29 @@
   button:disabled { opacity: .4; cursor: not-allowed; }
   input[type=file] { display: none; }
 
-  #gamePicker { margin: 16px 20px 0; display: none; flex-wrap: wrap; gap: 8px; align-items: center; }
-  #gamePicker .pickerLabel { color: var(--muted); font-size: 13px; margin-right: 4px; }
+  /* One line only: the games that don't fit go into the "More" dropdown (layoutGamePicker). */
+  #gamePicker { margin: 16px 20px 0; display: none; flex-wrap: nowrap; gap: 8px; align-items: center; }
+  #gamePicker > button, #moreGames { flex: none; white-space: nowrap; }
+  #moreGames { position: relative; display: none; }
+  #gamePicker.tight { flex-wrap: wrap; } /* phone: not even the star box fits next to More */
+  #gamePicker.tight #bestGame { margin-left: 0; }
+  #moreGames:has(button.active) > #moreBtn { border-color: var(--accent); background: #1a2230; }
+  #moreMenu { display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; flex-direction: column; gap: 4px; padding: 6px; min-width: 100%; max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  #moreGames.open #moreMenu { display: flex; }
+  #moreMenu button { width: 100%; }
   #gamePicker button { text-align: left; }
   #gamePicker button small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
   #gamePicker button.active { border-color: var(--accent); background: #1a2230; }
-  #bestGame { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  #bestGame { margin-left: auto; flex: none; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
   #bestGame button { color: #ffcf4a; }
   #bestGame button.here { opacity: .5; cursor: default; }
 
   body.drag { outline: 2px dashed var(--accent); outline-offset: -6px; }
-  #importBox { display: none; margin: 16px 20px; border: 2px dashed var(--border); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); }
-  #importBox.show { display: block; }
+  #importBox { display: none; margin: 10px 20px; border: 2px dashed var(--border); border-radius: 10px; padding: 10px 14px; color: var(--muted); flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 10px; }
+  #importBox.show { display: flex; }
   body.drag #importBox { border-color: var(--accent); background: #1a2230; }
-  #importBox .aiToggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; cursor: pointer; }
-  #importBox .actions { margin-top: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-  #gamePicker #importTab { font-weight: 600; }
+  #importBox .aiToggle { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 13px; cursor: pointer; }
+  #gamePicker #importTab { font-weight: 600; font-size: 20px; line-height: 1; align-self: stretch; padding: 0 14px; }
 
   #progressWrap { margin: 0 20px 16px; display: none; }
   #progressBar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
@@ -243,12 +250,10 @@
 <div id="gamePicker"></div>
 
 <div id="importBox">
-  Drag your <code>.hoi4</code> save files here (anywhere on the page works)
-  <div class="actions">
-    <button id="btnPickFiles">Choose files…</button>
-    <button id="btnPickFolder">Choose folder…</button>
-  </div>
-  <label class="aiToggle"><input type="checkbox" id="showAi"> Also track AI-run countries</label>
+  <span>Drop <code>.hoi4</code> saves anywhere, or</span>
+  <button id="btnPickFiles">Choose files</button>
+  <button id="btnPickFolder">Choose folder</button>
+  <label class="aiToggle"><input type="checkbox" id="showAi"> Track AI countries too</label>
   <input type="file" id="fileInput" accept=".hoi4" multiple />
   <input type="file" id="folderInput" webkitdirectory directory multiple />
 </div>
@@ -517,11 +522,8 @@ function onDatasetReady() {
   // Saves missing for months (the host lost them): say so loudly, everything after looks normal otherwise.
   const days = (d) => { const [y, m, dd] = d.split(".").map(Number); return Date.UTC(y, m - 1, dd) / 864e5; };
   const holes = info.filter((x, i) => i > 0 && days(x.date) - days(info[i - 1].date) > 183).map((x) => [info[info.indexOf(x) - 1].date, x.date]);
-  const holeBox = holes.length ? `<div style="margin:10px 0;padding:14px 18px;border:3px solid #ff6b6b;border-radius:10px;background:#3a1518;color:#ffd0d0;font-size:15px;line-height:1.5">
-    <div style="font-size:22px;font-weight:800;color:#ff6b6b">⚠ SAVES MISSING ⚠</div>
-    ${holes.map(([a, b]) => `Nothing was saved from <b>${fmtDate(a)}</b> to <b>${fmtDate(b)}</b>.`).join("<br>")}<br>
-    Anything done in that time (focuses, laws, research, production) only shows up as done by ${holes.map(([, b]) => fmtDate(b)).join(", ")}, in an unknown order.
-    The IC score stops at ${fmtDate(holes[0][0])}: nothing after that is scored or compared with other games.</div>` : "";
+  const holeBox = holes.length ? `<div style="margin:8px 0;padding:8px 12px;border:1px solid #ff6b6b;border-radius:8px;background:#3a1518;color:#ffd0d0;font-size:13px">
+    ⚠ <b>Saves missing:</b> no data for ${holes.map(([a, b]) => `${fmtDate(a)} to ${fmtDate(b)}`).join(", ")}</div>` : "";
   // Games kept out of the IC comparison by hand ("noIc" in games/games.json): a smaller note.
   const game = activeGameId && bakedGames.find((g) => g.id === activeGameId);
   const oldBox = game && game.noIc ? `<div style="margin:8px 0;padding:8px 12px;border:1px solid #e8c547;border-radius:8px;background:#2e2a14;color:#f3e3a0;font-size:13px">
@@ -751,10 +753,11 @@ async function initGamePicker() {
   bakedGames = games;
   if (!games.length) return showImport(true);
   const wrap = el("gamePicker");
-  wrap.innerHTML = `<span class="pickerLabel">Pick a game:</span>`;
+  wrap.innerHTML = "";
   const imp = document.createElement("button");
   imp.id = "importTab";
-  imp.innerHTML = `＋ Import saves<small>your own .hoi4 files</small>`;
+  imp.textContent = "＋";
+  imp.title = "Import your own .hoi4 saves";
   imp.onclick = () => {
     // Looking at a baked game: go back to your imported saves (and show the box to add more).
     if (activeGameId && importedState) {
@@ -776,11 +779,19 @@ async function initGamePicker() {
     btn.onclick = () => loadGame(g);
     wrap.appendChild(btn);
   }
+  const more = document.createElement("span");
+  more.id = "moreGames";
+  more.innerHTML = `<button id="moreBtn">More ▾<small></small></button><div id="moreMenu"></div>`;
+  more.querySelector("#moreBtn").onclick = (e) => { e.stopPropagation(); more.classList.toggle("open"); };
+  more.querySelector("#moreMenu").onclick = () => more.classList.remove("open"); // picking a game closes it
+  document.addEventListener("click", (e) => { if (!more.contains(e.target)) more.classList.remove("open"); });
+  wrap.appendChild(more);
   const best = document.createElement("span");
   best.id = "bestGame";
   wrap.appendChild(best);
   wrap.style.display = "flex";
   renderBestGame();
+  new ResizeObserver(layoutGamePicker).observe(wrap);
   // Opens straight into the newest game, unless saves are already being imported or loaded.
   if (!activeGameId && !importing && !loadedSaves.length) loadGame(games[0]);
 }
@@ -842,12 +853,24 @@ async function loadGame(g) {
 // one if a save shows a co-op second player, or if the country was handed off to a
 // different player partway through the week (each save only reflects who was playing it as
 // of that save, so this unions every name ever seen for the tag across every loaded save).
+// Steam names -> what the group actually calls them. Add more as "steam name": "nickname".
+const PLAYER_NICKNAMES = {
+  "Chika (Skill Issue Enjoyer)": "Chika",
+  "DOGSHIT MIDLANER": "Hamza",
+  "Little Lobstrosity": "Lobstrosity",
+  "subwayseb": "Tsarball",
+  "evisssvan": "EVVV",
+  "Blackpilled Syrian": "Hamza",
+  "Teng3Cheese": "Teng",
+  "SoNemesis": "Orbital Panda",
+  "TheDarkThing": "DarkThing",
+};
 function getPlayersForTag(tag) {
   const names = [];
   for (const save of loadedSaves) {
     const forTag = save.playerCountries && save.playerCountries[tag];
     if (!forTag) continue;
-    for (const n of forTag) if (!names.includes(n)) names.push(n);
+    for (const raw of forTag) { const n = PLAYER_NICKNAMES[raw] || raw; if (!names.includes(n)) names.push(n); }
   }
   return names;
 }
@@ -866,9 +889,29 @@ function starGamesFor(tag) {
   return out;
 }
 
+// Keeps the game picker on one line: puts every game back in the row, then moves the oldest ones
+// into the "More" dropdown until the row fits the screen.
+function layoutGamePicker() {
+  const wrap = el("gamePicker"), more = document.getElementById("moreGames");
+  if (!more) return;
+  const menu = el("moreMenu");
+  for (const b of [...menu.children]) wrap.insertBefore(b, more);
+  more.style.display = "none";
+  wrap.classList.remove("tight");
+  const inRow = () => [...wrap.querySelectorAll(":scope > button[data-game]")];
+  while (wrap.scrollWidth > wrap.clientWidth && inRow().length) {
+    more.style.display = "inline-block";
+    const row = inRow();
+    menu.insertBefore(row[row.length - 1], menu.firstChild);
+  }
+  if (wrap.scrollWidth > wrap.clientWidth) wrap.classList.add("tight");
+  more.querySelector("small").textContent = `${menu.children.length} games`;
+}
+
 function renderBestGame() {
   const box = document.getElementById("bestGame");
   if (!box) return;
+  queueMicrotask(layoutGamePicker); // the star box's width changes with the country
   box.innerHTML = "";
   if (!selectedTag || !timelines) return;
   const name = escapeXML(icTagName(selectedTag));
@@ -2548,7 +2591,7 @@ function bindConstructionSlider(t) {
 // Each cell of the first two rows (total / military / dockyards at Sep 1939 and Sep 1941) gets a ★
 // if it's this country's best across the baked games, and a 💀 if it's its worst. Old-tree USA and
 // Romania games are left out. Needs at least 3 games to compare.
-const IC_COL_NAMES = ["total IC", "military factory IC", "dockyard IC"];
+const IC_COL_NAMES = ["total IC", "military factory IC", "dockyard IC", "mil-days"];
 function icTagName(tag) {
   const hit = TAGS.find(([t]) => t === tag);
   return hit ? hit[1] : tag;
@@ -2584,7 +2627,7 @@ function importedIc(tag) {
     const hole = sorted.length < all.length ? sorted[sorted.length - 1].date : null;
     const at = {};
     for (const d of [...TimelineBuilder.IC_SCORE_DATES, ...(hole ? [hole] : [])]) {
-      if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tg, d)) at[d] = TimelineBuilder.icSplitBy(sorted, tg, d).map(Math.round);
+      if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tg, d)) at[d] = [...TimelineBuilder.icSplitBy(sorted, tg, d), TimelineBuilder.milDaysBy(sorted, tg, d)].map(Math.round);
     }
     const entry = { at };
     const collapsed = Object.keys(at).filter((d) => TimelineBuilder.icCollapsedAt(sorted, tg, d));
@@ -2702,19 +2745,21 @@ function renderIcScore(t) {
   const fmt = (n) => Math.round(n).toLocaleString();
   const collapsed = shown.filter(([, d]) => TimelineBuilder.icCollapsedAt(sorted, t.tag, d));
   const rows = shown.map(([label, d]) => {
-    const vals = TimelineBuilder.icSplitBy(sorted, t.tag, d);
+    const vals = [...TimelineBuilder.icSplitBy(sorted, t.tag, d), TimelineBuilder.milDaysBy(sorted, t.tag, d)];
     const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : d === holeAt ? icScorePct(t.tag, d, col) : "");
     const tip = (col) => `title="${fmt(vals[col])} ${IC_COL_NAMES[col]} put into production from Jan 1, 1936 to ${fmtDate(d)}${col === 0 ? " (military factories + dockyards)" : ""}"`;
     const isDown = collapsed.some(([, c]) => c === d);
-    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td></tr>`;
+    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td><td title="${fmt(vals[3])} military factory-days from Jan 1, 1936 to ${fmtDate(d)}: every military factory owned, idle or not, counted for each day">${fmt(vals[3])}${mark(3)}</td></tr>`;
   }).join("");
   return `<div class="sub" style="margin-top:4px"><b>IC score</b> · total IC put into production since Jan 1, 1936 (estimate)</div>
-    <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military factories</th><th>Dockyards</th></tr></thead><tbody>${rows}</tbody></table>
+    <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military factories</th><th>Dockyards</th><th title="Military factories owned × days: how much factory the build had, idle or not. High mil-days with low IC = the factories weren't used well; low mil-days = the build itself was small">Mil-days</th></tr></thead><tbody>${rows}</tbody></table>
     ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of ${t.tag === "UKR" ? "its" : "its"} military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}, so no % or marks there, and it isn't counted when other games are compared.</div>` : ""}
     ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there. The % is against other games on that same date, just for a look: no ★/💀.</div>` : ""}
     ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
     <details style="margin:4px 0 10px"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
-    <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div></details>`;
+    <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div>
+    <div class="sub" style="margin-top:6px"><b>What's a mil-day?</b> One military factory owned for one day. 10 military factories for 30 days is 300 mil-days. It counts every military factory the country had, working or idle, and leaves out efficiency, output bonuses and what was being built. So it only measures how big the build was, not how well it was used.<br>
+    Put it next to the IC to see which one it was: <b>lots of mil-days but little IC</b> means the factories were there but not used well (too many lines, lines restarting, idle factories). <b>Few mil-days</b> means the build itself was small. ★/💀 on mil-days are for the biggest and smallest build of all that country's games.</div></details>`;
 }
 
 function renderProductionPanel(t) {
@@ -4849,7 +4894,24 @@ function icSplitBy(sortedSaves, tag, dateStr) {
 	return [mil + dock, mil, dock];
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
+// Military factories owned x days, from Jan 1 1936 up to dateStr: how much factory the build had,
+// whatever it was used for or how well (idle ones count, efficiency doesn't). Counted like the IC
+// score: each save's count until the next save, the first save's from Jan 1, 1936.
+function milDaysBy(sortedSaves, tag, dateStr) {
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	const at = dayNumber(dateStr);
+	let total = 0;
+	let from = dayNumber("1936.1.1.1");
+	for (let i = 0; i < withTag.length && from < at; i++) {
+		const until = Math.min(at, i + 1 < withTag.length ? dayNumber(withTag[i + 1].date) : at);
+		const f = withTag[i].countries[tag].factories;
+		if (until > from) total += ((f && f.mil) || 0) * (until - from);
+		from = Math.max(from, until);
+	}
+	return total;
+}
+
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;

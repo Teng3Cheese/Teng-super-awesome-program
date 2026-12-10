@@ -25,9 +25,9 @@ const { execFileSync } = require("child_process");
 const GAME = "C:/Program Files (x86)/Steam/steamapps/common/Hearts of Iron IV";
 const MOD = "C:/Users/tengg/OneDrive/Documents/Paradox Interactive/Hearts of Iron IV/mod/TPMP";
 // DLC pictures (many portraits, for one) live in their own folders, each laid out like the game's.
-const DLCS = fs.existsSync(path.join(GAME, "dlc"))
-	? fs.readdirSync(path.join(GAME, "dlc")).map((d) => path.join(GAME, "dlc", d)).filter((d) => fs.existsSync(path.join(d, "interface")) || fs.existsSync(path.join(d, "gfx")))
-	: [];
+// Older DLCs made part of the base game (Together for Victory, ...) live in integrated_dlc/ instead.
+const DLCS = ["dlc", "integrated_dlc"].filter((top) => fs.existsSync(path.join(GAME, top))).flatMap((top) =>
+	fs.readdirSync(path.join(GAME, top)).map((d) => path.join(GAME, top, d)).filter((d) => fs.existsSync(path.join(d, "interface")) || fs.existsSync(path.join(d, "gfx"))));
 const MAGICK = findMagick();
 const ICONS = path.join(__dirname, "icons");
 // Largest size kept per kind (bigger pictures are shrunk; smaller ones are left alone).
