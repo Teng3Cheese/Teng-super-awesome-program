@@ -3261,22 +3261,17 @@ function renderMain() {
   const t = timelines.countries[selectedTag];
   main.innerHTML = `
     <div class="panel">${renderFocusMapPanel(t, selectedTag)}</div>
-    <div class="grid">
+    <!-- One grid, two columns that each just stack their panels: separate grids left a gap under the shorter side. -->
+    <div class="grid" style="align-items:start">
       <div>
         <div class="panel">${renderPoliticalPowerPanel(t)}</div>
         <div class="panel">${renderArmyPanel(t)}</div>
+        <div class="panel">${renderDoctrinePanel(t)}</div>
       </div>
       <div>
         <div class="panel">${renderResearchPanel(t)}</div>
         <div class="panel" id="productionPanel">${renderProductionPanel(t)}</div>
         <div class="panel" id="constructionPanel">${renderConstructionPanel(t)}</div>
-      </div>
-    </div>
-    <div class="grid">
-      <div>
-        <div class="panel">${renderDoctrinePanel(t)}</div>
-      </div>
-      <div>
         <div class="panel">${renderMIOPanel(t)}</div>
         <div class="panel">${renderSpyAgencyPanel(t)}</div>
       </div>
