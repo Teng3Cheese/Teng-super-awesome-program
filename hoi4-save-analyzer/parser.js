@@ -13,7 +13,7 @@ const TARGET_TAGS = [
 	"CAN", "SAF", "RAJ", "AST", "UKR", "MAN", "HUN", "ROM", "BUL", "SPR",
 ];
 
-const COUNTRY_FIELD_KEYS = new Set(["focus", "politics", "technology", "production", "decision_status", "characters", "focus_tree", "units", "deployment", "intelligence_agency"]);
+const COUNTRY_FIELD_KEYS = new Set(["focus", "politics", "technology", "production", "decision_status", "characters", "focus_tree", "units", "deployment", "intelligence_agency", "diplomacy"]);
 const PRODUCTION_LINE_KEYS = new Set(["military_lines", "naval_lines", "ship_refit_lines", "general_lines"]);
 
 // The scanning loops below are where almost all parse time goes (profiled: ~80%), so they
@@ -686,6 +686,17 @@ function parseSpyAgency(agencyBody) {
 	};
 }
 
+// Attachés currently posted, from diplomacy > active_relations: { from, to, since } (sender, receiver,
+// the day it was sent). The block lists relations both ways, so the caller keeps the ones it sent.
+function parseAttaches(diplomacyBody) {
+	const out = [];
+	if (!diplomacyBody) return out;
+	const re = /send_attache=\{\s*first="?(\w+)"?\s*second="?(\w+)"?\s*start_date="?([\d.]+)"?/g;
+	let m;
+	while ((m = re.exec(diplomacyBody)) !== null) out.push({ from: m[1], to: m[2], since: m[3] });
+	return out;
+}
+
 function extractCountryFields(body) {
 	const captured = walkAndCapture(body, (k) => COUNTRY_FIELD_KEYS.has(k));
 	const get = (k) => {
@@ -704,6 +715,7 @@ function extractCountryFields(body) {
 		doctrines: parseDoctrines(get("deployment")),
 		mios: parseMIOs(get("production")),
 		spyAgency: parseSpyAgency(get("intelligence_agency")),
+		attaches: parseAttaches(get("diplomacy")),
 	};
 }
 
@@ -937,6 +949,7 @@ function parseSave(text, targetTags) {
 			const body = bodies[bodies.length - 1];
 			countries[tag] = extractCountryFields(body);
 			if (countryDoctrines[tag]) countries[tag].doctrines = countryDoctrines[tag];
+			countries[tag].attaches = countries[tag].attaches.filter((a) => a.from === tag).map(({ to, since }) => ({ to, since }));
 			countries[tag].factories = stateFactories[tag] || { mil: 0, civ: 0, dockyard: 0 };
 			const templates = divisionTemplates[tag] || [];
 			const unitCounts = countries[tag].unitCounts || {};

@@ -124,6 +124,8 @@
   .rowSubNote { color: var(--muted); font-size: 11px; }
   .withPic { display: flex; align-items: center; gap: 8px; }
   .advisorPic { width: 42px; height: 44px; flex: none; border-radius: 3px; display: block; }
+  /* Advisors with no card picture use their big leader portrait: shrunk to the size of the face on a card. */
+  .advisorPic.bigPortrait { padding: 3px 7px; box-sizing: border-box; object-fit: cover; }
   .picStack { position: relative; flex: none; }
   .traitPic { position: absolute; right: 5.3px; bottom: 6.7px; width: 18.2px; height: 18.2px; }
   .techSlot { width: 92px; height: 38px; flex: none; display: flex; align-items: center; justify-content: center; }
@@ -667,6 +669,7 @@ function advisorPicFiles(characterId) {
   const gfx = advisorIcons[info.name] || "blank";
   const trait = info.traits && info.traits[0] && traitIcons[info.traits[0]];
   return {
+    big: gfx.startsWith("GFX_Portrait"),
     portrait: `icons/advisor/${encodeURIComponent(gfx)}.webp`,
     trait: trait ? `icons/trait/${encodeURIComponent(trait)}.webp` : null,
   };
@@ -674,7 +677,7 @@ function advisorPicFiles(characterId) {
 function advisorPic(characterId) {
   const files = advisorPicFiles(characterId);
   if (!files) return "";
-  const pic = `<img class="advisorPic" src="${files.portrait}" alt="" loading="lazy">`;
+  const pic = `<img class="advisorPic${files.big ? " bigPortrait" : ""}" src="${files.portrait}" alt="" loading="lazy">`;
   return files.trait ? `<span class="picStack">${pic}<img class="traitPic" src="${files.trait}" alt="" loading="lazy"></span>` : pic;
 }
 
@@ -1822,6 +1825,25 @@ function buildAdvisorLawRows(t) {
       tagline: null,
       replacedWith: upgraded ? null : replaced,
       cost: info.cost != null ? `${info.cost} PP` : "?",
+    });
+  }
+  // Attachés sent (100 PP each, BASE_SEND_ATTACHE_COST): on the day they were sent, from every save
+  // that saw one posted. Saves read before attachés were picked up have none, so nothing shows there.
+  const sent = new Map();
+  for (const s of loadedSaves || []) {
+    for (const a of (s.countries[t.tag] && s.countries[t.tag].attaches) || []) sent.set(`${a.to}|${a.since}`, a);
+  }
+  for (const a of sent.values()) {
+    rows.push({
+      sortKey: HOI4Parser.dateSortKey(a.since),
+      sinceDate: a.since,
+      slot: "Attaché",
+      // D01 is the Spanish Civil War's breakaway: Republican Spain, every game.
+      name: `Attaché to ${a.to === "D01" ? "Republican Spain" : icTagName(a.to)}`,
+      lawId: "received_attache", // the attaché idea's picture
+      tagline: null,
+      replacedWith: null,
+      cost: "100 PP",
     });
   }
   // Oldest -> newest; unknown/"before tracking" entries (sortKey -1) sort first, same

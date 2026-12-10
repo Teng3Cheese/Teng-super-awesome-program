@@ -335,6 +335,8 @@ for (const g of games) {
 		const gfx = ideaPictures.get(id);
 		add("law", id, gfx && sprites.has(gfx) ? gfx : null);
 	}
+	// Attachés sent show in the Political Power table with the "received attaché" idea picture.
+	add("law", "received_attache", ideaPictures.get("received_attache") || "GFX_idea_received_attache");
 	for (const id of techIds) {
 		const gfx = `GFX_${id}_medium`;
 		add("tech", id, sprites.has(gfx) ? gfx : null);
