@@ -459,7 +459,10 @@ function parseDecisionStatus(body) {
 	for (const [kind, bodies] of entries) {
 		for (const entryBody of bodies) {
 			const decision = firstMatch(/decision="([^"]+)"/, entryBody);
-			if (decision) active.push({ kind, decision });
+			// random_item entries are the decisions taken so far, count = how many times: a rise
+			// between two saves means it was taken (again) in between.
+			const count = firstMatch(/count=(\d+)/, entryBody);
+			if (decision) active.push(count ? { kind, decision, count: Number(count) } : { kind, decision });
 		}
 	}
 	return active;

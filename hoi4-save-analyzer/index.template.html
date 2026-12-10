@@ -634,7 +634,7 @@ function setActiveGame(id) {
 let focusIconSet = new Set();
 let focusLatest = {}; // focus id -> newer picture than its game had (icons/focus/latest.json)
 const focusIconOf = (f) => focusLatest[f.id] || f.icon;
-let advisorIcons = {}, techIcons = {}, mioIcons = {}, lawIcons = {}, traitIcons = {}, doctrineIcons = {}; // key -> GFX name of icons/<kind>/<GFX>.webp
+let advisorIcons = {}, techIcons = {}, mioIcons = {}, lawIcons = {}, traitIcons = {}, doctrineIcons = {}, decisionIcons = {}; // key -> GFX name of icons/<kind>/<GFX>.webp
 async function loadIconIndex(kind) {
   try {
     const res = await fetch(`icons/${kind}/index.json`, { cache: "no-cache" });
@@ -643,7 +643,8 @@ async function loadIconIndex(kind) {
   return null;
 }
 async function loadFocusIcons() {
-  const [focus, advisor, tech, mio, law, trait, doctrine] = await Promise.all(["focus", "advisor", "tech", "mio", "law", "trait", "doctrine"].map(loadIconIndex));
+  const [focus, advisor, tech, mio, law, trait, doctrine, decision] = await Promise.all(["focus", "advisor", "tech", "mio", "law", "trait", "doctrine", "decision"].map(loadIconIndex));
+  decisionIcons = decision || {};
   focusIconSet = new Set(focus || []);
   try {
     const res = await fetch("icons/focus/latest.json", { cache: "no-cache" });
@@ -1120,7 +1121,8 @@ function buildPPTableCardSVG(x, y, w, title, rows) {
     // Picture first, its top lined up with the row's text.
     const top = ly - 15;
     const files = r.characterId != null ? advisorPicFiles(r.characterId)
-      : r.lawId && lawIcons[r.lawId] ? { portrait: `icons/law/${encodeURIComponent(lawIcons[r.lawId])}.webp` } : null;
+      : r.lawId && lawIcons[r.lawId] ? { portrait: `icons/law/${encodeURIComponent(lawIcons[r.lawId])}.webp` }
+      : r.decisionId && decisionIcons[r.decisionId] ? { portrait: `icons/decision/${encodeURIComponent(decisionIcons[r.decisionId])}.webp` } : null;
     if (files) {
       rowSvg += `<image href="${files.portrait}" x="${colPic}" y="${top}" width="${PIC_W}" height="${PIC_H}"/>`;
       if (files.trait) rowSvg += `<image href="${files.trait}" x="${colPic + PIC_W - 5.3 - 18.2}" y="${top + PIC_H - 6.7 - 18.2}" width="18.2" height="18.2"/>`;
@@ -1846,6 +1848,33 @@ function buildAdvisorLawRows(t) {
       cost: "100 PP",
     });
   }
+  // Decisions bought with political power: the save counts how often each was taken, so a count
+  // that went up since the save before was taken in between (the first save counts from game start).
+  const decisionInfo = window.DECISIONS || {};
+  const counts = new Map();
+  for (const s of [...(loadedSaves || [])].sort((a, b) => a.dateSortKey - b.dateSortKey)) {
+    const c = s.countries[t.tag];
+    for (const d of (c && c.decisions) || []) {
+      if (d.kind !== "random_item" || !d.count || !decisionInfo[d.decision]) continue;
+      // One that runs for a while is counted when taken and again when it ends: purchases = half, rounded up.
+      const bought = decisionInfo[d.decision][2] ? Math.ceil(d.count / 2) : d.count;
+      const more = bought - (counts.get(d.decision) || 0);
+      counts.set(d.decision, bought);
+      if (more <= 0) continue;
+      const [rawName, cost] = decisionInfo[d.decision];
+      const name = rawName.split("{ROOT}").join(icTagName(t.tag));
+      rows.push({
+        sortKey: HOI4Parser.dateSortKey(s.date),
+        sinceDate: s.date,
+        slot: "Decision",
+        name: more > 1 ? `${name} ×${more}` : name,
+        decisionId: d.decision,
+        tagline: null,
+        replacedWith: null,
+        cost: `${cost * more} PP`,
+      });
+    }
+  }
   // Oldest -> newest; unknown/"before tracking" entries (sortKey -1) sort first, same
   // convention as the focus map's own earliest-first ordering.
   rows.sort((a, b) => a.sortKey - b.sortKey);
@@ -1865,11 +1894,14 @@ function renderPoliticalPowerPanel(t) {
       const sinceLabel = r.sinceDate ? fmtDate(r.sinceDate) : `<span style="color:var(--muted)">before tracking</span>`;
       const taglineNote = r.tagline ? `<div class="rowSubNote">${escapeXML(r.tagline)}</div>` : "";
       const replacedNote = r.replacedWith ? `<div class="replacedNote">replaced ${escapeXML(r.replacedWith)}</div>` : "";
-      const pic = r.characterId != null ? advisorPic(r.characterId) : r.lawId ? iconImg("law", lawIcons[r.lawId], "advisorPic") : "";
+      const pic = r.characterId != null ? advisorPic(r.characterId) : r.lawId ? iconImg("law", lawIcons[r.lawId], "advisorPic") : r.decisionId ? iconImg("decision", decisionIcons[r.decisionId], "advisorPic") : "";
       const nameCell = `${escapeXML(r.name)}${taglineNote}${replacedNote}`;
       html += `<tr><td>${sinceLabel}</td><td>${escapeXML(r.slot)}</td><td>${pic ? `<div class="withPic">${pic}<div>${nameCell}</div></div>` : nameCell}</td><td>${escapeXML(r.cost)}</td></tr>`;
     }
     html += `</tbody></table>`;
+    if (rows.some((r) => r.decisionId)) {
+      html += `<div class="sub" style="margin-top:6px">⚠ Decision prices are the base price: some may have been cheaper or free.</div>`;
+    }
   }
 
   // One merged, chronological "what happened to our PP" feed: advisor changes (exact cost
@@ -3122,6 +3154,7 @@ initGamePicker();
 
 <script>window.FOCUS_TREES = /*__FOCUS_TREES__*/;</script>
 <script>window.LAW_IDEAS = /*__LAW_IDEAS__*/;</script>
+<script>window.DECISIONS = /*__DECISIONS__*/;</script>
 <script>window.CHARACTER_NAMES = /*__CHARACTER_NAMES__*/;</script>
 <script>window.TECH_YEARS = /*__TECH_YEARS__*/;</script>
 <script>window.TECH_COSTS = /*__TECH_COSTS__*/;</script>

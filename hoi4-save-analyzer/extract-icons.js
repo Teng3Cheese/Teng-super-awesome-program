@@ -31,7 +31,7 @@ const DLCS = fs.existsSync(path.join(GAME, "dlc"))
 const MAGICK = findMagick();
 const ICONS = path.join(__dirname, "icons");
 // Largest size kept per kind (bigger pictures are shrunk; smaller ones are left alone).
-const MAX_SIZE = { focus: 100, advisor: 68, tech: 192, mio: 192, law: 68, trait: 32, doctrine: 100 };
+const MAX_SIZE = { focus: 100, advisor: 68, tech: 192, mio: 192, law: 68, trait: 32, doctrine: 100, decision: 68 };
 const TRAIT_STRIP = "GFX_idea_traits_strip", TRAIT_FRAMES = 18;
 
 function findMagick() {
@@ -273,9 +273,10 @@ const ideaPictures = ideaPictureMap();
 const traitFrames = traitFrameMap();
 const doctrineIcons = doctrineIconMap();
 const LAWS = JSON.parse(fs.readFileSync(path.join(__dirname, "law-ideas.json"), "utf8"));
+const DECISIONS = JSON.parse(fs.readFileSync(path.join(__dirname, "decisions.json"), "utf8"));
 
-const want = { focus: new Map(), advisor: new Map(), tech: new Map(), mio: new Map(), law: new Map(), trait: new Map(), doctrine: new Map() }; // key -> GFX name
-const missing = { focus: [], advisor: [], tech: [], mio: [], law: [], trait: [], doctrine: [] };
+const want = { focus: new Map(), advisor: new Map(), tech: new Map(), mio: new Map(), law: new Map(), trait: new Map(), doctrine: new Map(), decision: new Map() }; // key -> GFX name
+const missing = { focus: [], advisor: [], tech: [], mio: [], law: [], trait: [], doctrine: [], decision: [] };
 const add = (kind, key, gfx) => { if (gfx) want[kind].set(key, gfx); else missing[kind].push(key); };
 let skippedMioGames = [];
 
@@ -331,9 +332,21 @@ for (const g of games) {
 		for (const tr of (info && info.traits) || []) if (traitFrames.has(tr)) add("trait", tr, traitFrames.get(tr));
 	}
 	for (const id of doctrineIds) add("doctrine", id, doctrineIcons.get(id));
+	// Decisions bought with political power that this game's countries took (decisions.json).
+	for (const s of payload.saves) {
+		for (const [tag, c] of Object.entries(s.countries)) {
+			if (!tagOk(tag)) continue;
+			for (const d of c.decisions || []) {
+				const info = DECISIONS[d.decision];
+				if (d.kind === "random_item" && info) add("decision", d.decision, [info.icon, info.icon && "GFX_decision_" + info.icon.replace(/^GFX_/, ""), "GFX_decision_generic_decision"].find((g) => g && sprites.has(g)));
+			}
+		}
+	}
 	for (const id of lawIds) {
 		const gfx = ideaPictures.get(id);
-		add("law", id, gfx && sprites.has(gfx) ? gfx : null);
+		// A picture whose image file is missing from the game (ROMLOC): companies get the generic company one.
+		const usable = (g) => g && sprites.has(g) && findTexture(sprites.get(g));
+		add("law", id, usable(gfx) ? gfx : LAWS[id] && LAWS[id].company && usable("GFX_idea_generic_industrial_concern_1") ? "GFX_idea_generic_industrial_concern_1" : null);
 	}
 	// Attachés sent show in the Political Power table with the "received attaché" idea picture.
 	add("law", "received_attache", ideaPictures.get("received_attache") || "GFX_idea_received_attache");

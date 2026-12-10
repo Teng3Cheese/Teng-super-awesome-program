@@ -31,6 +31,8 @@ const workerBlobSource = JSON.stringify(parserSrc + "\n" + workerWrapper);
 
 const focusTrees = fs.readFileSync("focus-trees.json", "utf8");
 const lawIdeas = fs.readFileSync("law-ideas.json", "utf8");
+// Decisions bought with political power (from extract-decisions.js): only name and price go in the page.
+const decisions = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync("decisions.json", "utf8"))).map(([id, d]) => [id, d.timed ? [d.name, d.cost, 1] : [d.name, d.cost]])));
 const characterNames = fs.readFileSync("character-names.json", "utf8");
 const techYears = fs.readFileSync("tech-years.json", "utf8");
 const techCosts = fs.readFileSync("tech-costs.json", "utf8");
@@ -58,6 +60,7 @@ inline("/*__PARSER_SOURCE__*/", parserSrc);
 inline("/*__TIMELINE_BUILDER_SOURCE__*/", timelineBuilderSrc);
 inline("/*__FOCUS_TREES__*/", focusTrees);
 inline("/*__LAW_IDEAS__*/", lawIdeas);
+inline("/*__DECISIONS__*/", decisions);
 inline("/*__CHARACTER_NAMES__*/", characterNames);
 inline("/*__TECH_YEARS__*/", techYears);
 inline("/*__TECH_COSTS__*/", techCosts);
