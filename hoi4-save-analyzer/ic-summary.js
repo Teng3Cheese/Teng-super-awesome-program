@@ -15,10 +15,14 @@ function icSummary(sorted, trees, dates = TimelineBuilder.IC_SCORE_DATES) {
 	for (const tag of players) {
 		const lastKey = sorted[sorted.length - 1].dateSortKey;
 		const at = {};
-		for (const d of dates) {
+		// The month before it collapsed (if it did): kept here, and every other game gets its numbers
+		// on that date too (comparedDates), so it can be put against them.
+		const before = TimelineBuilder.icBeforeCollapse(sorted, tag);
+		for (const d of before && !dates.includes(before) ? [...dates, before] : dates) {
 			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = TimelineBuilder.scoreRowAt(sorted, tag, d);
 		}
 		const entry = { at };
+		if (before) entry.before = before;
 		// Dates where it had lost most of its industry: the number is shown, but not compared.
 		const collapsed = Object.keys(at).filter((d) => TimelineBuilder.icCollapsedAt(sorted, tag, d));
 		if (collapsed.length) entry.collapsed = collapsed;
@@ -37,7 +41,7 @@ function icSummary(sorted, trees, dates = TimelineBuilder.IC_SCORE_DATES) {
 }
 
 // Every date some game wants compared: the usual ones, each game's last save before missing saves
-// ("hole") and each game's "5 months before the end". Each game keeps its numbers on all of them
+// ("hole"), each game's "5 months before the end" and each collapsed country's month before ("before"). Each game keeps its numbers on all of them
 // (where it lasted that long), so any game's odd date can be put against the rest.
 function comparedDates(list) {
 	const withIc = list.filter((g) => g.ic);
@@ -45,6 +49,7 @@ function comparedDates(list) {
 		...TimelineBuilder.IC_SCORE_DATES,
 		...withIc.filter((g) => g.hole).map((g) => g.hole),
 		...withIc.filter((g) => g.to).map((g) => TimelineBuilder.icEndDate(g.to)),
+		...withIc.flatMap((g) => Object.values(g.ic).map((e) => e.before).filter(Boolean)),
 	])];
 }
 

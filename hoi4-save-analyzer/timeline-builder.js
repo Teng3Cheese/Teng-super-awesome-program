@@ -515,12 +515,41 @@ function icProducingAt(sortedSaves, tag, dateStr) {
 const IC_COLLAPSE_LOSS = 0.75;
 function icCollapsedAt(sortedSaves, tag, dateStr) {
 	if (tag === "UKR") return sortedSaves.some((s) => s.countries.SOV) && icCollapsedAt(sortedSaves, "SOV", dateStr);
+	return lostMostFactoriesAt(sortedSaves, tag, dateStr);
+}
+// The same test on the country's own factories only (no Ukraine-goes-by-the-Soviets rule).
+function lostMostFactoriesAt(sortedSaves, tag, dateStr) {
 	const at = dayNumber(dateStr);
 	const upTo = sortedSaves.filter((s) => s.countries[tag] && dayNumber(s.date) <= at);
 	if (!upTo.length) return false;
 	const mil = (s) => (s.countries[tag].factories && s.countries[tag].factories.mil) || 0;
 	const peak = Math.max(...upTo.map(mil));
 	return peak > 0 && mil(upTo[upTo.length - 1]) <= peak * (1 - IC_COLLAPSE_LOSS);
+}
+
+// The month before things went wrong for a country that collapsed: the last save before the
+// collapse where it still had (nearly) the most factories it ever had up to then, civs + mils +
+// dockyards together. Counting them together tells losing factories apart from converting them:
+// a civ turned into a mil leaves the total the same, a state taken by the enemy makes it drop.
+// Raj 12-13: Oct 1940, before Italy took its first 11 civs (not Oct 1941, after it). Its numbers
+// get a % against the same country's other games on that same date. null if it never collapsed.
+// Within 3% (or 2 factories) of the peak still counts as the peak. Ukraine goes by its own
+// factories here (unlike icCollapsedAt): it gets a ⤵ before Barbarossa whenever it was overrun,
+// even when the Soviets held and it isn't set aside from the comparison.
+const IC_BEFORE_SLACK = 0.03;
+function factoryTotal(f) {
+	return f ? (f.civ || 0) + (f.mil || 0) + (f.dockyard || 0) : 0;
+}
+function icBeforeCollapse(sortedSaves, tag) {
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	const at = withTag.findIndex((s) => lostMostFactoriesAt(sortedSaves, tag, s.date));
+	if (at <= 0) return null;
+	const totals = withTag.slice(0, at).map((s) => factoryTotal(s.countries[tag].factories));
+	const peak = Math.max(...totals);
+	if (peak <= 0) return null;
+	const floor = peak - Math.max(2, peak * IC_BEFORE_SLACK);
+	for (let i = at - 1; i >= 0; i--) if (totals[i] >= floor) return withTag[i].date;
+	return null;
 }
 
 // A long hole in the saves (the host lost them) can't be estimated across: the last output would be
@@ -586,7 +615,7 @@ function scoreRowAt(sortedSaves, tag, dateStr) {
 	return [...icSplitBy(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr), ...factoriesAt(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr, "dockyard")].map(Math.round);
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icBeforeCollapse, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;

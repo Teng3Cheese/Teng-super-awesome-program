@@ -150,9 +150,9 @@ if (old && old.ai) entry.ai = old.ai;
 // "noIc": true (by hand in games.json) keeps a game out of the IC comparison: no %, no ★/💀, and it
 // doesn't count toward other games' averages. For games from a different balance (2025: IC inflation).
 if (old && old.noIc) { entry.noIc = true; delete entry.ic; }
-// The other games' numbers on this game's own odd dates (hole, end), from their baked files.
+// The other games' numbers on this game's own odd dates (hole, end, month before a collapse), from their baked files.
 if (hole) entry.hole = hole;
-const ownDates = [...new Set([...(hole ? [hole] : []), end])];
+const ownDates = [...new Set([...(hole ? [hole] : []), end, ...Object.values(entry.ic || {}).map((e) => e.before).filter(Boolean)])];
 if (entry.ic) {
 	for (const g of list) {
 		if (g.id === id || !g.ic) continue;

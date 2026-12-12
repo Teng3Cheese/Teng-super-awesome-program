@@ -2735,6 +2735,9 @@ function renderScorePanel(t) {
   if (!sorted.length || !sorted.some((x) => x.countries[t.tag].production && (x.countries[t.tag].production.military_lines || []).some((l) => l.speed != null))) return "";
   const lastSave = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey).pop().date;
   const endDate = TimelineBuilder.icEndDate(lastSave);
+  // The month before it collapsed, if it did (baked games keep it as "before"; imported ones work it out).
+  const bakedEntry = activeGameId && ((bakedGames.find((g) => g.id === activeGameId) || {}).ic || {})[t.tag];
+  const beforeDate = bakedEntry ? bakedEntry.before || null : TimelineBuilder.icBeforeCollapse(usable, t.tag);
   const lastKey = HOI4Parser.dateSortKey(sorted[sorted.length - 1].date);
   const moments = [
     ["Invasion of Poland", "1939.9.1.1"],
@@ -2742,30 +2745,30 @@ function renderScorePanel(t) {
     ["Start of 1943", "1943.1.1.1"],
     ["5 months before the end", endDate],
     ...(holeAt ? [["Last save before the missing saves", holeAt]] : []),
+    ...(beforeDate && !TimelineBuilder.IC_SCORE_DATES.includes(beforeDate) ? [["Last save before it started losing factories (it collapsed later)", beforeDate]] : []),
   ].filter(([, d]) => HOI4Parser.dateSortKey(d) <= lastKey)
     .sort((x, y) => HOI4Parser.dateSortKey(x[1]) - HOI4Parser.dateSortKey(y[1]));
   // Dates where the country had stopped producing (capitulated, annexed) are left out.
-  const gone = moments.filter(([, d]) => !TimelineBuilder.icProducingAt(sorted, t.tag, d));
   const shown = moments.filter(([, d]) => TimelineBuilder.icProducingAt(sorted, t.tag, d));
   if (!shown.length) return "";
   const fmt = (n) => Math.round(n).toLocaleString();
   const collapsed = shown.filter(([, d]) => TimelineBuilder.icCollapsedAt(sorted, t.tag, d));
   const rows = shown.map(([label, d]) => {
     const vals = TimelineBuilder.scoreRowAt(sorted, t.tag, d); // [total, mil IC, dock IC, mil-days, civs, mils, dockyards, dock-days]
-    const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : d === holeAt || d === endDate ? icScorePct(t.tag, d, col) : "");
+    const mark = (col) => (TimelineBuilder.IC_SCORE_DATES.includes(d) ? icScorePct(t.tag, d, col) + icScoreMark(t.tag, d, col, vals[col]) : d === holeAt || d === endDate || d === beforeDate ? icScorePct(t.tag, d, col) : "");
     const tip = (col) => `title="${fmt(vals[col])} ${IC_COL_NAMES[col]} put into production from Jan 1, 1936 to ${fmtDate(d)}${col === 0 ? " (military factories + dockyards)" : ""}"`;
     const isDown = collapsed.some(([, c]) => c === d);
     const countCell = (col, what) => `<td title="${vals[col]} ${what} owned on ${fmtDate(d)} (last save before that date)">${vals[col]}${mark(col)}</td>`;
-    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td><td title="${fmt(vals[3])} military factory-days from Jan 1, 1936 to ${fmtDate(d)}: every military factory owned, idle or not, counted for each day">${fmt(vals[3])}${mark(3)}</td><td title="${fmt(vals[7])} dockyard-days from Jan 1, 1936 to ${fmtDate(d)}: every dockyard owned, idle or not, counted for each day">${fmt(vals[7])}${mark(7)}</td>${countCell(4, "civilian factories")}${countCell(5, "military factories")}${countCell(6, "dockyards")}</tr>`;
+    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}${d === beforeDate ? " ⤵" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td><td title="${fmt(vals[3])} military factory-days from Jan 1, 1936 to ${fmtDate(d)}: every military factory owned, idle or not, counted for each day">${fmt(vals[3])}${mark(3)}</td><td title="${fmt(vals[7])} dockyard-days from Jan 1, 1936 to ${fmtDate(d)}: every dockyard owned, idle or not, counted for each day">${fmt(vals[7])}${mark(7)}</td>${countCell(4, "civilian factories")}${countCell(5, "military factories")}${countCell(6, "dockyards")}</tr>`;
   }).join("");
   return `<h2>Score</h2>
     <div class="sub">IC is the total put into production since Jan 1, 1936 (estimate). Civs, mils and docks are what the country owned on that date.</div>
     <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military IC</th><th>Dockyard IC</th><th title="Military factories owned × days: how much factory the build had, idle or not. High mil-days with low IC = the factories weren't used well; low mil-days = the build itself was small">Mil-days</th><th title="Dockyards owned × days: how much naval industry the build had, idle or not. High dock-days with low dockyard IC = the dockyards weren't used well">Dock-days</th><th>Civs</th><th>Mils</th><th>Docks</th></tr></thead><tbody>${rows}</tbody></table>
     ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of its military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}${oldGame ? "." : ", so no % or marks there, and it isn't counted when other games are compared."}</div>` : ""}
     ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there.${oldGame ? "" : " The % is against other games on that same date, just for a look: no ★/💀."}</div>` : ""}
-    ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
-    <details style="margin:4px 0 0"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
+    <details style="margin:4px 0 0"><summary class="sub" style="cursor:pointer">Explanations</summary>
     <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div>
+    <div class="sub" style="margin-top:6px"><b>What's ⤵?</b> Only shows for a country that collapsed later in the game. It marks the last save before it started losing factories for good: the month before things went wrong. Its % is against the same country's other games on that same date, so you can see how it was doing before the collapse. It gets no ★/💀. Losing a state counts as losing factories, but turning civs into mils doesn't, because civs + mils + docks stay the same.</div>
     <div class="sub" style="margin-top:6px"><b>What's a mil-day?</b> One military factory owned for one day. 10 military factories for 30 days is 300 mil-days. It counts every military factory the country had, working or idle, and leaves out efficiency, output bonuses and what was being built. So it only measures how big the build was, not how well it was used. A <b>dock-day</b> is the same for one dockyard.<br>
     Put it next to the IC to see which one it was: <b>lots of mil-days but little IC</b> means the factories were there but not used well (too many lines, lines restarting, idle factories). <b>Few mil-days</b> means the build itself was small.</div>
     <div class="sub" style="margin-top:6px">${oldGame ? "This is an old game, so it isn't compared with the others: no % or ★/💀. " : ""}The % compares with this country's other games, and ★/💀 mark its best and worst game. Civs and mils only compare with games baked since they were added, and the same for docks and dock-days.</div></details>`;
@@ -4874,12 +4877,41 @@ function icProducingAt(sortedSaves, tag, dateStr) {
 const IC_COLLAPSE_LOSS = 0.75;
 function icCollapsedAt(sortedSaves, tag, dateStr) {
 	if (tag === "UKR") return sortedSaves.some((s) => s.countries.SOV) && icCollapsedAt(sortedSaves, "SOV", dateStr);
+	return lostMostFactoriesAt(sortedSaves, tag, dateStr);
+}
+// The same test on the country's own factories only (no Ukraine-goes-by-the-Soviets rule).
+function lostMostFactoriesAt(sortedSaves, tag, dateStr) {
 	const at = dayNumber(dateStr);
 	const upTo = sortedSaves.filter((s) => s.countries[tag] && dayNumber(s.date) <= at);
 	if (!upTo.length) return false;
 	const mil = (s) => (s.countries[tag].factories && s.countries[tag].factories.mil) || 0;
 	const peak = Math.max(...upTo.map(mil));
 	return peak > 0 && mil(upTo[upTo.length - 1]) <= peak * (1 - IC_COLLAPSE_LOSS);
+}
+
+// The month before things went wrong for a country that collapsed: the last save before the
+// collapse where it still had (nearly) the most factories it ever had up to then, civs + mils +
+// dockyards together. Counting them together tells losing factories apart from converting them:
+// a civ turned into a mil leaves the total the same, a state taken by the enemy makes it drop.
+// Raj 12-13: Oct 1940, before Italy took its first 11 civs (not Oct 1941, after it). Its numbers
+// get a % against the same country's other games on that same date. null if it never collapsed.
+// Within 3% (or 2 factories) of the peak still counts as the peak. Ukraine goes by its own
+// factories here (unlike icCollapsedAt): it gets a ⤵ before Barbarossa whenever it was overrun,
+// even when the Soviets held and it isn't set aside from the comparison.
+const IC_BEFORE_SLACK = 0.03;
+function factoryTotal(f) {
+	return f ? (f.civ || 0) + (f.mil || 0) + (f.dockyard || 0) : 0;
+}
+function icBeforeCollapse(sortedSaves, tag) {
+	const withTag = sortedSaves.filter((s) => s.countries[tag]);
+	const at = withTag.findIndex((s) => lostMostFactoriesAt(sortedSaves, tag, s.date));
+	if (at <= 0) return null;
+	const totals = withTag.slice(0, at).map((s) => factoryTotal(s.countries[tag].factories));
+	const peak = Math.max(...totals);
+	if (peak <= 0) return null;
+	const floor = peak - Math.max(2, peak * IC_BEFORE_SLACK);
+	for (let i = at - 1; i >= 0; i--) if (totals[i] >= floor) return withTag[i].date;
+	return null;
 }
 
 // A long hole in the saves (the host lost them) can't be estimated across: the last output would be
@@ -4945,7 +4977,7 @@ function scoreRowAt(sortedSaves, tag, dateStr) {
 	return [...icSplitBy(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr), ...factoriesAt(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr, "dockyard")].map(Math.round);
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icBeforeCollapse, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;
