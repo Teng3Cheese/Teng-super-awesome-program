@@ -2748,8 +2748,10 @@ function renderScorePanel(t) {
     ...(beforeDate && !TimelineBuilder.IC_SCORE_DATES.includes(beforeDate) ? [["Last save before it started losing factories (it collapsed later)", beforeDate]] : []),
   ].filter(([, d]) => HOI4Parser.dateSortKey(d) <= lastKey)
     .sort((x, y) => HOI4Parser.dateSortKey(x[1]) - HOI4Parser.dateSortKey(y[1]));
-  // Dates where the country had stopped producing (capitulated, annexed) are left out.
-  const shown = moments.filter(([, d]) => TimelineBuilder.icProducingAt(sorted, t.tag, d));
+  // Dates where the country had stopped producing or owned no factories at all (capitulated,
+  // annexed, overrun: leftover output from a government in exile doesn't count) are left out.
+  const ownsAny = (d) => TimelineBuilder.factoriesAt(sorted, t.tag, d).some((n) => n > 0);
+  const shown = moments.filter(([, d]) => TimelineBuilder.icProducingAt(sorted, t.tag, d) && ownsAny(d));
   if (!shown.length) return "";
   const fmt = (n) => Math.round(n).toLocaleString();
   const collapsed = shown.filter(([, d]) => TimelineBuilder.icCollapsedAt(sorted, t.tag, d));
@@ -2759,7 +2761,7 @@ function renderScorePanel(t) {
     const tip = (col) => `title="${fmt(vals[col])} ${IC_COL_NAMES[col]} put into production from Jan 1, 1936 to ${fmtDate(d)}${col === 0 ? " (military factories + dockyards)" : ""}"`;
     const isDown = collapsed.some(([, c]) => c === d);
     const countCell = (col, what) => `<td title="${vals[col]} ${what} owned on ${fmtDate(d)} (last save before that date)">${vals[col]}${mark(col)}</td>`;
-    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}${d === beforeDate ? " ⤵" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td><td title="${fmt(vals[3])} military factory-days from Jan 1, 1936 to ${fmtDate(d)}: every military factory owned, idle or not, counted for each day">${fmt(vals[3])}${mark(3)}</td><td title="${fmt(vals[7])} dockyard-days from Jan 1, 1936 to ${fmtDate(d)}: every dockyard owned, idle or not, counted for each day">${fmt(vals[7])}${mark(7)}</td>${countCell(4, "civilian factories")}${countCell(5, "military factories")}${countCell(6, "dockyards")}</tr>`;
+    return `<tr${isDown ? ' class="muted" title="Lost most of its military factories by then: shown, but not compared with other games"' : ""}><td title="${label}">${fmtDate(d)}${isDown ? " ⚠" : ""}${d === beforeDate ? " ⤵" : ""}${d === endDate && !TimelineBuilder.IC_SCORE_DATES.includes(endDate) ? " ⇥" : ""}</td><td ${tip(0)}><b>${fmt(vals[0])}</b>${mark(0)}</td><td ${tip(1)}>${fmt(vals[1])}${mark(1)}</td><td ${tip(2)}>${fmt(vals[2])}${mark(2)}</td><td title="${fmt(vals[3])} military factory-days from Jan 1, 1936 to ${fmtDate(d)}: every military factory owned, idle or not, counted for each day">${fmt(vals[3])}${mark(3)}</td><td title="${fmt(vals[7])} dockyard-days from Jan 1, 1936 to ${fmtDate(d)}: every dockyard owned, idle or not, counted for each day">${fmt(vals[7])}${mark(7)}</td>${countCell(4, "civilian factories")}${countCell(5, "military factories")}${countCell(6, "dockyards")}</tr>`;
   }).join("");
   return `<h2>Score</h2>
     <div class="sub">IC is the total put into production since Jan 1, 1936 (estimate). Civs, mils and docks are what the country owned on that date.</div>
@@ -2769,6 +2771,7 @@ function renderScorePanel(t) {
     <details style="margin:4px 0 0"><summary class="sub" style="cursor:pointer">Explanations</summary>
     <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div>
     <div class="sub" style="margin-top:6px"><b>What's ⤵?</b> Only shows for a country that collapsed later in the game. It marks the last save before it started losing factories for good: the month before things went wrong. Its % is against the same country's other games on that same date, so you can see how it was doing before the collapse. It gets no ★/💀. Losing a state counts as losing factories, but turning civs into mils doesn't, because civs + mils + docks stay the same.</div>
+    <div class="sub" style="margin-top:6px"><b>What's ⇥?</b> 5 months before the game's last save. Not the very end, because the last months are usually someone losing their factories. Its % is against the same country's other games that lasted that long, on that same date. Games end at very different times, so it gets no ★/💀.</div>
     <div class="sub" style="margin-top:6px"><b>What's a mil-day?</b> One military factory owned for one day. 10 military factories for 30 days is 300 mil-days. It counts every military factory the country had, working or idle, and leaves out efficiency, output bonuses and what was being built. So it only measures how big the build was, not how well it was used. A <b>dock-day</b> is the same for one dockyard.<br>
     Put it next to the IC to see which one it was: <b>lots of mil-days but little IC</b> means the factories were there but not used well (too many lines, lines restarting, idle factories). <b>Few mil-days</b> means the build itself was small.</div>
     <div class="sub" style="margin-top:6px">${oldGame ? "This is an old game, so it isn't compared with the others: no % or ★/💀. " : ""}The % compares with this country's other games, and ★/💀 mark its best and worst game. Civs and mils only compare with games baked since they were added, and the same for docks and dock-days.</div></details>`;
