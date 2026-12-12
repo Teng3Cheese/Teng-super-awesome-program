@@ -556,7 +556,7 @@ function icSplitBy(sortedSaves, tag, dateStr) {
 // Military factories owned x days, from Jan 1 1936 up to dateStr: how much factory the build had,
 // whatever it was used for or how well (idle ones count, efficiency doesn't). Counted like the IC
 // score: each save's count until the next save, the first save's from Jan 1, 1936.
-function milDaysBy(sortedSaves, tag, dateStr) {
+function milDaysBy(sortedSaves, tag, dateStr, kind = "mil") {
 	const withTag = sortedSaves.filter((s) => s.countries[tag]);
 	const at = dayNumber(dateStr);
 	let total = 0;
@@ -564,24 +564,26 @@ function milDaysBy(sortedSaves, tag, dateStr) {
 	for (let i = 0; i < withTag.length && from < at; i++) {
 		const until = Math.min(at, i + 1 < withTag.length ? dayNumber(withTag[i + 1].date) : at);
 		const f = withTag[i].countries[tag].factories;
-		if (until > from) total += ((f && f.mil) || 0) * (until - from);
+		if (until > from) total += ((f && f[kind]) || 0) * (until - from);
 		from = Math.max(from, until);
 	}
 	return total;
 }
 
-// Civilian and military factories owned in the last save on or before dateStr: [civs, mils].
+// Civilian, military factories and dockyards owned in the last save on or before dateStr: [civs, mils, dockyards].
 function factoriesAt(sortedSaves, tag, dateStr) {
 	const at = dayNumber(dateStr);
 	const upTo = sortedSaves.filter((s) => s.countries[tag] && dayNumber(s.date) <= at);
 	const f = upTo.length && upTo[upTo.length - 1].countries[tag].factories;
-	return f ? [f.civ || 0, f.mil || 0] : [0, 0];
+	return f ? [f.civ || 0, f.mil || 0, f.dockyard || 0] : [0, 0, 0];
 }
 
 // Everything the Score panel and the baked comparison keep for one date, in this order:
-// [total IC, military IC, dockyard IC, mil-days, civs, mils].
+// [total IC, military IC, dockyard IC, mil-days, civs, mils, dockyards, dock-days].
+// Dockyards and dock-days (dockyards owned x days, counted like mil-days) were added last, so
+// games baked before that only have the first six.
 function scoreRowAt(sortedSaves, tag, dateStr) {
-	return [...icSplitBy(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr), ...factoriesAt(sortedSaves, tag, dateStr)].map(Math.round);
+	return [...icSplitBy(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr), ...factoriesAt(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr, "dockyard")].map(Math.round);
 }
 
 const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
