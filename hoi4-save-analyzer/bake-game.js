@@ -13,6 +13,7 @@ const zlib = require("zlib");
 const HOI4Parser = require("./parser.js");
 const TimelineBuilder = require("./timeline-builder.js");
 const { modDataForGame } = require("./game-trees.js");
+const { icSummary, comparedDates } = require("./ic-summary.js");
 
 const folder = process.argv[2];
 if (!folder) {
@@ -119,37 +120,6 @@ try {
 } catch (err) {
 	console.log("WARNING: couldn't get the focus trees and MIOs from that day, the site will use the current ones:", err.message);
 }
-// IC score of each player country at the compared dates, [total, military, dockyards], so the page
-// can mark the best and worst game for each country. USA and Romania got new focus trees partway
-// through the campaign; games on the old tree are marked "pre" and left out of that.
-const REWORKED = new Set(["USA", "ROM"]);
-function icSummary(sorted, trees, dates = TimelineBuilder.IC_SCORE_DATES) {
-	const out = {};
-	const players = new Set(sorted.flatMap((s) => Object.keys(s.playerCountries || {})));
-	for (const tag of players) {
-		const lastKey = sorted[sorted.length - 1].dateSortKey;
-		const at = {};
-		for (const d of dates) {
-			if (HOI4Parser.dateSortKey(d) <= lastKey && TimelineBuilder.icProducingAt(sorted, tag, d)) at[d] = [...TimelineBuilder.icSplitBy(sorted, tag, d), TimelineBuilder.milDaysBy(sorted, tag, d)].map(Math.round); // [total, mil, dock, mil-days]
-		}
-		const entry = { at };
-		// Dates where it had lost most of its industry: the number is shown, but not compared.
-		const collapsed = Object.keys(at).filter((d) => TimelineBuilder.icCollapsedAt(sorted, tag, d));
-		if (collapsed.length) entry.collapsed = collapsed;
-		if (REWORKED.has(tag)) {
-			const lastSeen = [...sorted].reverse().find((s) => s.countries[tag]);
-			const tree = trees[lastSeen && lastSeen.countries[tag].focusTreeId];
-			// The old trees borrow a few TPMP_ focuses too, so go by most of the tree being the reworked one.
-			entry.era = tree && tree.focuses.filter((f) => f.id.startsWith(`TPMP_${tag}_`)).length > tree.focuses.length / 2 ? "post" : "pre";
-		}
-		out[tag] = entry;
-	}
-	// Nobody on Bulgaria by Sep 1939 (no player, or not producing): Romania annexed it. That Romania
-	// is a different beast, so it's only compared with other such games and can't get stars.
-	if (out.ROM && out.ROM.at["1939.9.1.1"] && !(out.BUL && out.BUL.at["1939.9.1.1"])) out.ROM.annex = "BUL";
-	return out;
-}
-
 const gz = zlib.gzipSync(JSON.stringify(payload), { level: 9 });
 const outDir = path.join(__dirname, "games");
 fs.mkdirSync(outDir, { recursive: true });
@@ -159,7 +129,9 @@ fs.writeFileSync(path.join(outDir, `${id}.json.gz`), gz);
 // date gets a % against every other game on the same date (worked out for them further down).
 const usableIc = TimelineBuilder.icUsableSaves(saves);
 const hole = usableIc.length < saves.length ? usableIc[usableIc.length - 1].date : null;
-const icDates = [...new Set([...TimelineBuilder.IC_SCORE_DATES, ...list.filter((g) => g.hole && g.id !== id).map((g) => g.hole), ...(hole ? [hole] : [])])];
+// This game's "5 months before the end" gets a % against every other game on that date too.
+const end = TimelineBuilder.icEndDate(saves[saves.length - 1].date);
+const icDates = [...new Set([...comparedDates(list.filter((g) => g.id !== id)), ...(hole ? [hole] : []), end])];
 
 const entry = {
 	id,
@@ -178,17 +150,20 @@ if (old && old.ai) entry.ai = old.ai;
 // "noIc": true (by hand in games.json) keeps a game out of the IC comparison: no %, no ★/💀, and it
 // doesn't count toward other games' averages. For games from a different balance (2025: IC inflation).
 if (old && old.noIc) { entry.noIc = true; delete entry.ic; }
-// The other games' IC on the hole's date, from their baked files (they only store the usual dates).
-if (hole) {
-	entry.hole = hole;
+// The other games' numbers on this game's own odd dates (hole, end), from their baked files.
+if (hole) entry.hole = hole;
+const ownDates = [...new Set([...(hole ? [hole] : []), end])];
+if (entry.ic) {
 	for (const g of list) {
-		if (g.id === id || !g.ic || Object.values(g.ic).some((e) => hole in e.at)) continue;
+		if (g.id === id || !g.ic) continue;
+		const need = ownDates.filter((d) => !Object.values(g.ic).some((e) => d in e.at));
+		if (!need.length) continue;
 		const p = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(outDir, `${g.id}.json.gz`))));
-		const add = icSummary(TimelineBuilder.icUsableSaves([...p.saves].sort((a, b) => a.dateSortKey - b.dateSortKey)), p.focusTrees || {}, [hole]);
+		const add = icSummary(TimelineBuilder.icUsableSaves([...p.saves].sort((a, b) => a.dateSortKey - b.dateSortKey)), p.focusTrees || {}, need);
 		for (const [tag, e] of Object.entries(g.ic)) {
-			if (!add[tag] || !(hole in add[tag].at)) continue;
-			e.at[hole] = add[tag].at[hole];
-			if (add[tag].collapsed) e.collapsed = [...(e.collapsed || []), ...add[tag].collapsed];
+			if (!add[tag]) continue;
+			for (const d of need) if (d in add[tag].at) e.at[d] = add[tag].at[d];
+			if (add[tag].collapsed) e.collapsed = [...new Set([...(e.collapsed || []), ...add[tag].collapsed])];
 		}
 	}
 }

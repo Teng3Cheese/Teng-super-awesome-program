@@ -473,6 +473,14 @@ function buildAllTimelines(saves, tags) {
 // Barbarossa (Jun 22) and Pearl Harbor (Dec 7).
 const IC_SCORE_DATES = ["1939.9.1.1", "1941.9.14.1", "1943.1.1.1"];
 
+// "5 months before the end": 5 months before the game's last save (the very end is usually someone
+// losing factories). Compared with other games on that same date, where they lasted that long.
+function icEndDate(lastSaveDate) {
+	const [y, m, d] = lastSaveDate.split(".").map(Number);
+	const back = new Date(Date.UTC(y, m - 1 - 5, d));
+	return `${back.getUTCFullYear()}.${back.getUTCMonth() + 1}.${back.getUTCDate()}.1`;
+}
+
 function dayNumber(dateStr) {
 	const [y, m, d] = dateStr.split(".").map(Number);
 	return Date.UTC(y, m - 1, d) / 86400000;
@@ -562,7 +570,21 @@ function milDaysBy(sortedSaves, tag, dateStr) {
 	return total;
 }
 
-const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
+// Civilian and military factories owned in the last save on or before dateStr: [civs, mils].
+function factoriesAt(sortedSaves, tag, dateStr) {
+	const at = dayNumber(dateStr);
+	const upTo = sortedSaves.filter((s) => s.countries[tag] && dayNumber(s.date) <= at);
+	const f = upTo.length && upTo[upTo.length - 1].countries[tag].factories;
+	return f ? [f.civ || 0, f.mil || 0] : [0, 0];
+}
+
+// Everything the Score panel and the baked comparison keep for one date, in this order:
+// [total IC, military IC, dockyard IC, mil-days, civs, mils].
+function scoreRowAt(sortedSaves, tag, dateStr) {
+	return [...icSplitBy(sortedSaves, tag, dateStr), milDaysBy(sortedSaves, tag, dateStr), ...factoriesAt(sortedSaves, tag, dateStr)].map(Math.round);
+}
+
+const TimelineBuilder = { buildCountryTimeline, buildAllTimelines, icBuiltBy, icSplitBy, milDaysBy, factoriesAt, scoreRowAt, icEndDate, icProducingAt, icCollapsedAt, icUsableSaves, IC_SCORE_DATES };
 
 if (typeof module !== "undefined" && module.exports) {
 	module.exports = TimelineBuilder;
