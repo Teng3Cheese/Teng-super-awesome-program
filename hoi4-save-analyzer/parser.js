@@ -833,6 +833,14 @@ function parsePlayerCountries(text, tags) {
 // owner) when they differ — an occupied enemy state's factories count toward whoever
 // actually controls them, same as the in-game top-bar factory count works; `controller` is
 // only present in the save at all when it differs from `owner`, so this falls back cleanly.
+// How many of one building a state has. Newer saves: arms_factory={ level=7 ... }. Older saves
+// (the 2025 games): arms_factory={ level={ 100.000 100.000 ... } }, one health value per building.
+function buildingLevel(stateBody, key) {
+	const m = new RegExp(`(?:^|\\s)${key}=\\{\\s*level=(\\d+|\\{[^}]*\\})`).exec(stateBody);
+	if (!m) return 0;
+	return m[1].startsWith("{") ? (m[1].match(/[\d.]+/g) || []).length : Number(m[1]);
+}
+
 function parseStateFactories(text, tags) {
 	const idx = text.indexOf("\nstates={");
 	if (idx === -1) return {};
@@ -848,13 +856,10 @@ function parseStateFactories(text, tags) {
 			const ownerMatch = /(?:^|\n)\s*owner="([A-Za-z]{2,4})"/.exec(stateBody);
 			const tag = ((controllerMatch || ownerMatch || [])[1] || "").toUpperCase();
 			if (!tag || !tags.has(tag)) continue;
-			const milMatch = /arms_factory=\{\s*level=(\d+)/.exec(stateBody);
-			const civMatch = /industrial_complex=\{\s*level=(\d+)/.exec(stateBody);
-			const dockyardMatch = /dockyard=\{\s*level=(\d+)/.exec(stateBody);
 			if (!totals[tag]) totals[tag] = { mil: 0, civ: 0, dockyard: 0 };
-			if (milMatch) totals[tag].mil += Number(milMatch[1]);
-			if (civMatch) totals[tag].civ += Number(civMatch[1]);
-			if (dockyardMatch) totals[tag].dockyard += Number(dockyardMatch[1]);
+			totals[tag].mil += buildingLevel(stateBody, "arms_factory");
+			totals[tag].civ += buildingLevel(stateBody, "industrial_complex");
+			totals[tag].dockyard += buildingLevel(stateBody, "dockyard");
 		}
 	}
 	return totals;

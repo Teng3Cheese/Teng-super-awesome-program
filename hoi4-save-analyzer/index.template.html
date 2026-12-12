@@ -2727,6 +2727,7 @@ function icTabMarks(tag) {
 // military, dockyards), civs and mils owned, and mil-days.
 function renderScorePanel(t) {
   const allSorted = [...loadedSaves].sort((a, b) => a.dateSortKey - b.dateSortKey);
+  const oldGame = !!(activeGameId && (bakedGames.find((g) => g.id === activeGameId) || {}).noIc); // no comparison at all
   const usable = TimelineBuilder.icUsableSaves(allSorted);
   // Saves missing after this: the last save before the hole still gets a row (not compared).
   const holeAt = usable.length < allSorted.length ? usable[usable.length - 1].date : null;
@@ -2760,15 +2761,14 @@ function renderScorePanel(t) {
   return `<h2>Score</h2>
     <div class="sub">IC is the total put into production since Jan 1, 1936 (estimate). Civs, mils and docks are what the country owned on that date.</div>
     <table class="rtable"><thead><tr><th>By</th><th>Total IC</th><th>Military IC</th><th>Dockyard IC</th><th title="Military factories owned × days: how much factory the build had, idle or not. High mil-days with low IC = the factories weren't used well; low mil-days = the build itself was small">Mil-days</th><th title="Dockyards owned × days: how much naval industry the build had, idle or not. High dock-days with low dockyard IC = the dockyards weren't used well">Dock-days</th><th>Civs</th><th>Mils</th><th>Docks</th></tr></thead><tbody>${rows}</tbody></table>
-    ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of its military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}, so no % or marks there, and it isn't counted when other games are compared.</div>` : ""}
-    ${shown.some(([, d]) => d === endDate) && !TimelineBuilder.IC_SCORE_DATES.includes(endDate) ? `<div class="sub">${fmtDate(endDate)} is 5 months before this game's last save. Its % is against other games that lasted that long, on that same date, just for a look: no ★/💀.</div>` : ""}
-    ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there. The % is against other games on that same date, just for a look: no ★/💀.</div>` : ""}
+    ${collapsed.length ? `<div class="sub">⚠ ${t.tag === "UKR" ? "The Soviet Union had" : "Had"} lost 75% or more of its military factories by ${collapsed.map(([, d]) => fmtDate(d)).join(", ")}${oldGame ? "." : ", so no % or marks there, and it isn't counted when other games are compared."}</div>` : ""}
+    ${holeAt ? `<div class="sub">Saves are missing after ${fmtDate(holeAt)}, so the score stops there.${oldGame ? "" : " The % is against other games on that same date, just for a look: no ★/💀."}</div>` : ""}
     ${gone.length ? `<div class="sub">Not producing anything by ${gone.map(([, d]) => fmtDate(d)).join(", ")} (capitulated or annexed), so no score there.</div>` : ""}
     <details style="margin:4px 0 0"><summary class="sub" style="cursor:pointer">How it's worked out</summary>
     <div class="sub">The save doesn't keep a running total, but every production line stores what it's putting out right now (IC per day, with factory efficiency and bonuses already in). Each save's output is added up and counted until the next save, about a month later; before the first save it's counted from Jan 1, 1936. Changes in between two saves aren't seen. Dockyards include ship refits, since those keep them busy too.</div>
     <div class="sub" style="margin-top:6px"><b>What's a mil-day?</b> One military factory owned for one day. 10 military factories for 30 days is 300 mil-days. It counts every military factory the country had, working or idle, and leaves out efficiency, output bonuses and what was being built. So it only measures how big the build was, not how well it was used. A <b>dock-day</b> is the same for one dockyard.<br>
     Put it next to the IC to see which one it was: <b>lots of mil-days but little IC</b> means the factories were there but not used well (too many lines, lines restarting, idle factories). <b>Few mil-days</b> means the build itself was small.</div>
-    <div class="sub" style="margin-top:6px">The % compares with this country's other games, and ★/💀 mark its best and worst game. Civs and mils only compare with games baked since they were added, and the same for docks and dock-days.</div></details>`;
+    <div class="sub" style="margin-top:6px">${oldGame ? "This is an old game, so it isn't compared with the others: no % or ★/💀. " : ""}The % compares with this country's other games, and ★/💀 mark its best and worst game. Civs and mils only compare with games baked since they were added, and the same for docks and dock-days.</div></details>`;
 }
 
 function renderProductionPanel(t) {
